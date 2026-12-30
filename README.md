@@ -1,4 +1,4 @@
-# Docker Dashboard
+# TigerDoc — Docker Dashboard
 
 A small, interactive Docker dashboard as a **single Linux binary**. It talks
 directly to the Docker daemon over the socket and serves a web UI — no
@@ -7,9 +7,9 @@ non-private source IPs get `403`.
 
 ## Features
 
-- Live container list with search, state filter, and auto-refresh
-- Start / stop / restart / pause / unpause / remove containers
-- Live streaming logs over WebSocket (follow, tail, timestamps)
+- Single container table with search, state filters, Compose project shortcuts, and 5-second auto-refresh
+- Start / stop / restart / pause / unpause containers
+- Container drawer with Overview (state, image, command, ports, labels) and live streaming logs over WebSocket (follow, tail, timestamps, wrap, copy)
 - Dark / light theme, responsive
 
 ## Quick start
@@ -67,9 +67,10 @@ yet — the LAN guard is today's protection.
 
 ## Usage
 
-- Table lists all containers; search filters by name/image/id, buttons filter by state.
-- Per-row actions appear per state: **logs**, start, stop, restart, pause, unpause, remove.
-- Log viewer: **follow** (live), **timestamps**, and a **tail** size.
+- Table lists all containers; search filters by name/image/ID/port, sidebar and toolbar filter by state, and Compose projects filter by project label.
+- Per-row actions appear per state: start, stop, restart, pause, unpause, and **Logs**.
+- Click a row to open the container drawer; **Logs** offers follow (live), tail size, timestamps, wrap, and copy.
+- Shortcuts: `/` focuses search, `R` refreshes, `Esc` closes the drawer or clears search.
 
 ## HTTP API
 
@@ -82,7 +83,6 @@ yet — the LAN guard is today's protection.
 | POST   | `/api/containers/{id}/restart`| Restart |
 | POST   | `/api/containers/{id}/pause`  | Pause |
 | POST   | `/api/containers/{id}/unpause`| Unpause |
-| POST   | `/api/containers/{id}/remove` | Remove (`?force=true` allowed) |
 | GET    | `/ws/logs?id=…&tail=500&follow=1&timestamps=1` | WebSocket log stream |
 
 ## Development

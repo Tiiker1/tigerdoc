@@ -3,96 +3,255 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Docker Dashboard</title>
-  <link rel="icon" href="data:,">
+  <meta name="color-scheme" content="dark light">
+  <meta name="description" content="TigerDoc — a fast, LAN-only Docker Dashboard.">
+  <title>TigerDoc — Docker Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2040%2040'%3E%3Crect%20width='40'%20height='40'%20rx='10'%20fill='%23ff7a1a'/%3E%3Cpath%20d='M11%2011h19l-3%205H8zM8%2018h19l-3%205H5zM11%2025h16l-3%205H8z'%20fill='%231a1005'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("dashboard-theme");
+        var light = saved ? saved === "light" : window.matchMedia("(prefers-color-scheme: light)").matches;
+        document.documentElement.classList.toggle("theme-light", light);
+        document.documentElement.style.colorScheme = light ? "light" : "dark";
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <script>
-    try {
-      if (localStorage.getItem("dashboard-theme") === "light") {
-        document.documentElement.classList.add("theme-light");
-      }
-    } catch (_) {}
-  </script>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo" aria-hidden="true">&#x25A6;</span>
-      <h1>Docker Dashboard</h1>
-      <span class="dot" id="connDot" title="connection"></span>
-    </div>
-    <div class="engine" id="engineInfo">connecting&hellip;</div>
-    <div class="top-actions">
-      <button id="themeToggle" class="btn btn-theme" title="toggle light/dark mode" aria-label="toggle light/dark mode">&#9790;</button>
-      <button id="autoToggle" class="btn btn-toggle on" title="toggle auto refresh">auto&#x2212;refresh</button>
-      <button id="refreshBtn" class="btn" title="refresh now">&#x21bb;</button>
-    </div>
-  </header>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
 
-  <main class="wrap">
-    <div class="toolbar">
-      <input id="search" class="search" type="search" placeholder="filter by name, image or id" autocomplete="off" spellcheck="false">
-      <div class="seg" id="stateFilter" role="group" aria-label="filter by state">
-        <button class="seg-btn active" data-state="all">all</button>
-        <button class="seg-btn" data-state="running">running</button>
-        <button class="seg-btn" data-state="paused">paused</button>
-        <button class="seg-btn" data-state="stopped">stopped</button>
+  <svg class="svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8V4z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="i-group" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
+    <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  </svg>
+
+  <div class="app-shell" id="appShell">
+    <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+
+    <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-brand">
+        <a class="brand" href="#" id="brandLink" aria-label="TigerDoc containers">
+          <span class="brand-emblem" aria-hidden="true">
+            <svg viewBox="0 0 40 40"><rect width="40" height="40" rx="11" fill="#ff7a1a"/><path d="M11 11h19l-3 5H8zM8 18h19l-3 5H5zM11 25h16l-3 5H8z" fill="#1a1005"/></svg>
+          </span>
+          <span class="brand-copy"><strong>TigerDoc</strong><small>Docker console</small></span>
+        </a>
+        <button class="icon-btn sidebar-close" id="sidebarClose" type="button" aria-label="Close navigation">
+          <svg class="icon"><use href="#i-x"/></svg>
+        </button>
       </div>
-      <div class="count" id="count">0 containers</div>
-    </div>
 
-    <div id="statusLine" class="status hidden"></div>
-
-    <div class="table-card">
-      <table id="containers" class="ctable">
-        <thead>
-          <tr>
-            <th class="col-state">state</th>
-            <th class="col-name">name</th>
-            <th class="col-img">image</th>
-            <th class="col-status">status</th>
-            <th class="col-ports">ports</th>
-            <th class="col-created">created</th>
-            <th class="col-actions">actions</th>
-          </tr>
-        </thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <div id="empty" class="empty hidden">no containers</div>
-      <div id="loading" class="empty">loading&hellip;</div>
-    </div>
-
-    <footer class="foot">LAN only &#183; containers are controlled directly on the Docker socket <span id="buildTag"></span></footer>
-  </main>
-
-  <div id="logModal" class="modal hidden">
-    <div class="modal-box">
-      <div class="modal-head">
-        <div class="modal-title">
-          <span class="dot dot-live hidden" id="liveDot"></span>
-          <span id="logTitle">logs</span>
+      <nav class="side-nav" aria-label="Container filters">
+        <div class="nav-section">
+          <div class="nav-label">State</div>
+          <button class="nav-filter active" type="button" data-state-filter="all"><span class="state-dot neutral"></span><span>All containers</span><span class="nav-count" id="sideCountAll">0</span></button>
+          <button class="nav-filter" type="button" data-state-filter="running"><span class="state-dot running"></span><span>Running</span><span class="nav-count" id="sideCountRunning">0</span></button>
+          <button class="nav-filter" type="button" data-state-filter="paused"><span class="state-dot paused"></span><span>Paused</span><span class="nav-count" id="sideCountPaused">0</span></button>
+          <button class="nav-filter" type="button" data-state-filter="stopped"><span class="state-dot stopped"></span><span>Stopped</span><span class="nav-count" id="sideCountStopped">0</span></button>
         </div>
-        <div class="modal-tools">
-          <label class="chk"><input type="checkbox" id="logFollow" checked> follow</label>
-          <label class="chk"><input type="checkbox" id="logTs"> timestamps</label>
-          <select id="logTail" class="sel" title="lines to load">
-            <option value="100">tail 100</option>
-            <option value="500" selected>tail 500</option>
-            <option value="2000">tail 2000</option>
-            <option value="all">all</option>
-          </select>
-          <button id="logClear" class="btn btn-sm" title="clear view">&#215;</button>
-          <button id="logCopy" class="btn btn-sm" title="copy to clipboard">&#10697;</button>
-          <button id="logClose" class="btn btn-sm btn-x" title="close (Esc)">&#215; close</button>
+
+        <div class="nav-section hidden" id="composeNavSection">
+          <div class="nav-label">Compose projects</div>
+          <div class="compose-nav-list" id="composeNavList"></div>
         </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="engine-line">
+          <span class="dot connecting" id="connDot" title="Engine connection"></span>
+          <span class="engine-host" id="sideEngineHost">Connecting…</span>
+        </div>
+        <div class="engine-sub" id="sideEngineMeta">Docker engine</div>
       </div>
-      <div class="log-wrap">
-        <pre id="logOutput"><span class="muted">connecting&hellip;</span></pre>
-      </div>
+    </aside>
+
+    <div class="app-main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">
+            <svg class="icon"><use href="#i-menu"/></svg>
+          </button>
+          <div class="host-chip" title="Docker daemon connection">
+            <span class="dot connecting" id="topConnDot"></span>
+            <span class="host-chip-label">Host</span>
+            <strong id="topHostname">connecting…</strong>
+            <span class="lan-badge"><svg class="icon"><use href="#i-shield"/></svg>LAN</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button class="icon-btn" id="refreshBtn" type="button" title="Refresh now (R)" aria-label="Refresh containers">
+            <svg class="icon"><use href="#i-refresh"/></svg>
+          </button>
+          <button class="icon-btn" id="themeToggle" type="button" title="Switch theme" aria-label="Switch theme">
+            <svg class="icon"><use id="themeIconUse" href="#i-sun"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="content" id="mainContent" tabindex="-1">
+        <div id="statusLine" class="status-banner hidden" role="alert">
+          <svg class="icon status-icon"><use href="#i-alert"/></svg>
+          <div class="status-copy"><strong id="statusTitle"></strong><span id="statusText"></span></div>
+          <button class="btn btn-sm" id="statusRetry" type="button">Retry</button>
+          <button class="icon-btn icon-btn-sm" id="statusDismiss" type="button" aria-label="Dismiss notification">
+            <svg class="icon"><use href="#i-x"/></svg>
+          </button>
+        </div>
+
+        <div class="page-head">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-dot"></span>DOCKER WORKSPACE</div>
+            <h1 id="pageTitle">Containers</h1>
+            <p class="page-subtitle" id="pageSubtitle">Live inventory and lifecycle controls for your Docker engine.</p>
+          </div>
+          <span class="last-updated" id="lastUpdated">Updating…</span>
+        </div>
+
+        <section class="fleet-card" aria-labelledby="pageTitle">
+          <div class="fleet-toolbar">
+            <div class="seg" id="stateFilter" role="group" aria-label="Filter containers by state">
+              <button class="seg-btn active" type="button" data-state="all" aria-pressed="true">All <span class="seg-count" data-count-for="all">0</span></button>
+              <button class="seg-btn" type="button" data-state="running" aria-pressed="false">Running <span class="seg-count" data-count-for="running">0</span></button>
+              <button class="seg-btn" type="button" data-state="paused" aria-pressed="false">Paused <span class="seg-count" data-count-for="paused">0</span></button>
+              <button class="seg-btn" type="button" data-state="stopped" aria-pressed="false">Stopped <span class="seg-count" data-count-for="stopped">0</span></button>
+            </div>
+            <label class="search-box" for="search">
+              <svg class="icon search-icon"><use href="#i-search"/></svg>
+              <input id="search" type="search" placeholder="Search name, image, ID or port…" autocomplete="off" spellcheck="false">
+              <button class="search-clear hidden" id="searchClear" type="button" aria-label="Clear search"><svg class="icon"><use href="#i-x"/></svg></button>
+              <kbd class="search-kbd">/</kbd>
+            </label>
+          </div>
+
+          <div class="fleet-body">
+            <div class="table-scroll" id="tableWrap">
+              <table id="containers" class="ctable">
+                <thead>
+                  <tr>
+                    <th class="col-name">Container</th>
+                    <th class="col-state">State</th>
+                    <th class="col-img">Image</th>
+                    <th class="col-ports">Ports</th>
+                    <th class="col-actions"><span class="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody id="rows"></tbody>
+              </table>
+            </div>
+            <div id="loading" class="loading-state" aria-label="Loading containers">
+              <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+              <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+              <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+              <div class="skeleton-row"><span></span><span></span><span></span><span></span></div>
+            </div>
+            <div id="empty" class="empty-state hidden">
+              <div class="empty-icon"><svg class="icon"><use href="#i-box"/></svg></div>
+              <h3 id="emptyTitle">No containers found</h3>
+              <p id="emptyText">Containers on this Docker engine will appear here.</p>
+              <button class="btn" id="emptyClearBtn" type="button">Clear filters</button>
+            </div>
+          </div>
+          <div class="fleet-footer">
+            <span id="count">0 containers</span>
+            <span class="fleet-hint">Click a container for details · <kbd>/</kbd> to search</span>
+          </div>
+        </section>
+
+        <footer class="page-foot">
+          <span class="foot-security"><svg class="icon"><use href="#i-shield"/></svg>LAN-only access · Direct Docker socket control</span>
+          <span id="footEngineInfo">TigerDoc · Single binary · No CDN assets</span>
+        </footer>
+      </main>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="logModal" role="dialog" aria-modal="true" aria-labelledby="logTitle" tabindex="-1">
+    <div class="drawer-head">
+      <div class="drawer-title-wrap">
+        <div class="drawer-badges"><span class="badge running" id="drawerStateBadge">running</span><span class="drawer-project hidden" id="drawerProject"></span></div>
+        <h2 id="logTitle">container</h2>
+        <div class="drawer-subline">
+          <button class="mono-copy" id="drawerIdCopy" type="button" title="Copy container ID"><span id="drawerShortId">—</span><svg class="icon"><use href="#i-copy"/></svg></button>
+          <span class="sep">·</span>
+          <span class="drawer-image" id="drawerImage">—</span>
+        </div>
+      </div>
+      <div class="drawer-head-actions">
+        <button class="icon-btn" id="drawerExpandBtn" type="button" title="Toggle full screen" aria-label="Toggle full screen"><svg class="icon"><use href="#i-maximize"/></svg></button>
+        <button class="icon-btn" id="logClose" type="button" title="Close (Esc)" aria-label="Close container details"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+
+    <div class="drawer-controls" id="drawerLifecycle"></div>
+    <div class="drawer-missing hidden" id="drawerMissingNotice"><svg class="icon"><use href="#i-alert"/></svg>This container is no longer listed on the Docker engine.</div>
+
+    <div class="drawer-tabs" role="tablist" aria-label="Container details">
+      <button class="drawer-tab active" id="overviewTab" type="button" role="tab" aria-selected="true" aria-controls="overviewPanel" data-drawer-tab="overview">Overview</button>
+      <button class="drawer-tab" id="logsTab" type="button" role="tab" aria-selected="false" aria-controls="logsPanel" data-drawer-tab="logs">Logs <span class="tab-live-dot hidden" id="tabLiveDot"></span></button>
+    </div>
+
+    <div class="drawer-panel hidden" id="overviewPanel" role="tabpanel" aria-labelledby="overviewTab">
+      <div id="overviewContent" class="overview-content"></div>
+    </div>
+
+    <div class="drawer-panel logs-panel hidden" id="logsPanel" role="tabpanel" aria-labelledby="logsTab">
+      <div class="log-toolbar">
+        <button class="log-status" id="logStatusPill" type="button" title="Click to reconnect log stream">
+          <span class="dot connecting" id="liveDot"></span><span id="logStatusText">Connecting…</span>
+        </button>
+        <div class="log-options">
+          <label class="log-select-label">Tail
+            <select id="logTail" class="sel" aria-label="Log tail">
+              <option value="100">100</option>
+              <option value="500" selected>500</option>
+              <option value="2000">2,000</option>
+              <option value="all">All</option>
+            </select>
+          </label>
+          <label class="toggle-chip"><input type="checkbox" id="logFollow" checked><span>Follow</span></label>
+          <label class="toggle-chip"><input type="checkbox" id="logTs"><span>Timestamps</span></label>
+          <label class="toggle-chip"><input type="checkbox" id="logWrap" checked><span>Wrap</span></label>
+          <button class="icon-btn icon-btn-sm" id="logCopy" type="button" title="Copy logs" aria-label="Copy logs"><svg class="icon"><use href="#i-copy"/></svg></button>
+        </div>
+      </div>
+
+      <div class="log-stage">
+        <div class="log-wrap" id="logScroll"><pre id="logOutput"></pre></div>
+        <div class="log-empty-overlay hidden" id="logEmptyOverlay">Waiting for log output…</div>
+      </div>
+
+      <div class="log-footer">
+        <span id="logLineCount">0 lines</span>
+        <span id="logTrimNotice"></span>
+        <span class="log-footer-hint">Esc to close</span>
+      </div>
+    </div>
+  </aside>
+
+  <div id="toast" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 
   <script src="app.js"></script>
 </body>

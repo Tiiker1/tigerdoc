@@ -1,389 +1,1106 @@
-"use strict";
-
-const $ = (id) => document.getElementById(id);
-
-const state = {
-  containers: [],
-  filter: "",
-  stateFilter: "all",
-  auto: true,
-  timer: null,
-  log: {
-    id: null,
-    name: null,
-    ws: null,
-    closedByUser: false,
-    reconnectAttempts: 0,
-    buf: "",
-  },
-};
-
-const MAX_LOG_NODES = 3000;
-
-/* ---------- helpers ---------- */
-
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[c]));
-}
-
-function timeAgo(unixSec) {
-  if (!unixSec) return "—";
-  const diff = Math.max(0, Date.now() / 1000 - unixSec);
-  if (diff < 60) return "just now";
-  if (diff < 3600) return Math.floor(diff / 60) + "m ago";
-  if (diff < 86400) return Math.floor(diff / 3600) + "h ago";
-  if (diff < 86400 * 30) return Math.floor(diff / 86400) + "d ago";
-  return new Date(unixSec * 1000).toLocaleDateString();
-}
-
-function toast(msg, isErr) {
-  const el = $("toast");
-  el.textContent = msg;
-  el.classList.toggle("err", !!isErr);
-  el.classList.remove("hidden");
-  clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.add("hidden"), 2600);
-}
-
-function setConnected(ok) {
-  const d = $("connDot");
-  d.className = "dot " + (ok ? "ok" : "err");
-}
-
-function statusLine(msg, kind) {
-  const el = $("statusLine");
-  if (!msg) { el.classList.add("hidden"); el.textContent = ""; return; }
-  el.classList.remove("hidden");
-  el.className = "status " + (kind || "info");
-  el.textContent = msg;
-}
-
-/* ---------- api ---------- */
-
-async function api(url, opts) {
-  const res = await fetch(url, opts);
-  let body = null;
-  try { body = await res.json(); } catch (_) { /* no json */ }
-  if (!res.ok) {
-    throw new Error((body && body.error) || ("HTTP " + res.status));
-  }
-  return body;
-}
-
-async function loadSystem() {
-  try {
-    const i = await api("/api/system");
-    $("engineInfo").textContent =
-      "docker " + i.serverVersion + " · api " + i.apiVersion +
-      " · " + (i.hostname || i.osType) + " · " + (i.architecture || "") +
-      " · " + i.running + "/" + i.containers + " running";
-    setConnected(true);
-    statusLine("");
-  } catch (e) {
-    setConnected(false);
-    statusLine("cannot reach Docker engine: " + esc(e.message), "error");
-  }
-}
-
-async function loadContainers() {
-  try {
-    state.containers = await api("/api/containers");
-    setConnected(true);
-    statusLine("");
-  } catch (e) {
-    setConnected(false);
-    statusLine("failed to load containers: " + esc(e.message), "error");
-    return;
-  }
-  render();
-}
-
-/* ---------- rendering ---------- */
-
-function matching(rows) {
-  const f = state.filter.toLowerCase();
-  return rows.filter((c) => {
-    if (state.stateFilter === "running" && c.state !== "running") return false;
-    if (state.stateFilter === "paused" && c.state !== "paused") return false;
-    if (state.stateFilter === "stopped" && ["exited", "created", "dead"].indexOf(c.state) < 0) return false;
-    if (!f) return true;
-    return (c.name + " " + c.image + " " + c.id).toLowerCase().indexOf(f) >= 0;
-  });
-}
-
-function buttonsFor(c) {
-  const b = [];
-  const add = (a, extra) => b.push(
-    '<button class="btn' + (extra || "") + '" data-action="' + a + '" data-id="' + esc(c.id) + '" data-name="' + esc(c.name) + '">' + a + "</button>"
-  );
-  add("logs", " primary");
-  switch (c.state) {
-    case "running":
-      add("stop"); add("restart"); add("pause");
-      break;
-    case "paused":
-      add("unpause"); add("stop"); add("restart");
-      break;
-    case "exited":
-    case "created":
-    case "dead":
-      add("start", " primary");
-      break;
-    default: // restarting, removing
-      break;
-  }
-  return b.join("");
-}
-
-function render() {
-  const rows = matching(state.containers);
-  $("count").textContent = rows.length + "/" + state.containers.length + " containers";
-  const tbody = $("rows");
-  tbody.innerHTML = "";
-
-  for (const c of rows) {
-    const tr = document.createElement("tr");
-    const ports = (c.ports && c.ports.length)
-      ? c.ports.map((p) => '<span class="port">' + esc(p) + "</span>").join("")
-      : '<span class="muted" style="color:var(--muted)">—</span>';
-    tr.innerHTML =
-      '<td><span class="badge ' + esc(c.state) + '">' + esc(c.state) + "</span></td>" +
-      '<td><span class="name">' + esc(c.name || "(untitled)") + '<span class="id">' + esc(c.id) + "</span></span></td>" +
-      '<td><span class="img" title="' + esc(c.image) + '">' + esc(c.image) + "</span></td>" +
-      '<td><span class="status-txt">' + esc(c.status) + "</span></td>" +
-      '<td class="ports">' + ports + "</td>" +
-      '<td class="created">' + timeAgo(c.created) + "</td>" +
-      '<td class="actions">' + buttonsFor(c) + "</td>";
-    tbody.appendChild(tr);
-  }
-
-  $("empty").classList.toggle("hidden", rows.length > 0);
-  $("loading").classList.add("hidden");
-}
-
-/* ---------- actions ---------- */
-
-async function runAction(id, name, action) {
-  try {
-    await api("/api/containers/" + encodeURIComponent(id) + "/" + action, { method: "POST" });
-    toast(action + " sent: " + name);
-    loadContainers();
-  } catch (e) {
-    toast("failed: " + e.message, true);
-    loadContainers();
-  }
-}
-
-/* ---------- logs ---------- */
-
-function openLogs(id, name) {
-  state.log.id = id;
-  state.log.name = name;
-  state.log.closedByUser = false;
-  state.log.reconnectAttempts = 0;
-  $("logTitle").textContent = "logs · " + name;
-  $("logModal").classList.remove("hidden");
-  $("logOutput").innerHTML = "";
-  connectLogs();
-}
-
-function closeLogs() {
-  state.log.closedByUser = true;
-  if (state.log.ws) { state.log.ws.close(); state.log.ws = null; }
-  state.log.id = null;
-  $("logModal").classList.add("hidden");
-}
-
-function logUrl() {
-  const q = new URLSearchParams({ id: state.log.id, tail: $("logTail").value });
-  if ($("logFollow").checked) q.set("follow", "1");
-  if ($("logTs").checked) q.set("timestamps", "1");
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  return proto + "://" + location.host + "/ws/logs?" + q.toString();
-}
-
-function logOutput() {
-  return $("logOutput");
-}
-
-function logWrap() {
-  return document.querySelector(".log-wrap");
-}
-
-function atBottom() {
-  const w = logWrap();
-  return w.scrollHeight - w.scrollTop - w.clientHeight < 60;
-}
-
-function connectLogs() {
-  if (!state.log.id) return;
-  if (state.log.ws) { state.log.ws.onclose = null; state.log.ws.close(); state.log.ws = null; }
-
-  $("liveDot").classList.toggle("hidden", !$("logFollow").checked);
-
-  const ws = new WebSocket(logUrl());
-  state.log.ws = ws;
-
-  ws.onmessage = (ev) => {
-    state.log.reconnectAttempts = 0;
-    appendLog(ev.data);
-    if (state.log.ws) {
-      // data took: reset nothing
-    }
-  };
-  ws.onerror = () => { /* onclose handles it */ };
-  ws.onclose = (ev) => {
-    if (state.log.closedByUser || !state.log.id) return;
-    appendLog("— stream " + (ev.code === 1000 ? "ended" : "disconnected (" + ev.code + ")") + " —", "err");
-    if ($("logFollow").checked && normError(ev)) {
-      scheduleReconnect();
-    }
-  };
-}
-
-function normError(ev) {
-  return ev.code !== 1000 && ev.code !== 1001;
-}
-
-function scheduleReconnect() {
-  if (state.log.reconnectAttempts >= 5) return;
-  state.log.reconnectAttempts++;
-  const tries = state.log.reconnectAttempts;
-  setTimeout(() => {
-    if (!state.log.closedByUser && state.log.id && tries === state.log.reconnectAttempts) {
-      appendLog("— reconnecting (" + tries + ") —", "err");
-      connectLogs();
-    }
-  }, 2000 * tries);
-}
-
-function appendLine(text, cls) {
-  const out = logOutput();
-  const div = document.createElement("span");
-  div.className = "line" + (cls ? " " + cls : "");
-  div.textContent = text;
-  out.appendChild(div);
-}
-
-function flushPartial() {
-  if (state.log.buf) {
-    appendLine(state.log.buf);
-    state.log.buf = "";
-  }
-}
-
-function appendLog(text, cls) {
-  if (cls === "err") {
-    flushPartial();
-    appendLine(text, "err");
-  } else {
-    // Buffer across frames so a line split by a websocket chunk stays intact.
-    state.log.buf += text;
-    const parts = state.log.buf.split("\n");
-    state.log.buf = parts.pop();
-    for (const line of parts) appendLine(line);
-  }
-  const out = logOutput();
-  while (out.childNodes.length > MAX_LOG_NODES) out.removeChild(out.firstChild);
-  if (atBottom()) logWrap().scrollTop = logWrap().scrollHeight;
-}
-
-function clearLogs() {
-  state.log.buf = "";
-  logOutput().innerHTML = "";
-}
-
-async function copyLogs() {
-  try {
-    await navigator.clipboard.writeText(logOutput().textContent);
-    toast("logs copied");
-  } catch (_) {
-    toast("copy failed", true);
-  }
-}
-
-/* ---------- polling ---------- */
-
-function setAuto(on) {
-  state.auto = on;
-  clearInterval(state.timer);
-  if (on) {
-    state.timer = setInterval(() => { loadContainers(); }, 3000);
-  }
-  $("autoToggle").classList.toggle("on", on);
-  loadContainers();
-}
-
-/* ---------- wiring ---------- */
-
-$("refreshBtn").addEventListener("click", () => { loadSystem(); loadContainers(); });
-$("autoToggle").addEventListener("click", () => setAuto(!state.auto));
-
-$("search").addEventListener("input", (e) => { state.filter = e.target.value.trim(); render(); });
-
-document.querySelectorAll(".seg-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    state.stateFilter = btn.dataset.state;
-    render();
-  });
-});
-
-$("rows").addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-action]");
-  if (!btn) return;
-  if (btn.dataset.action === "logs") {
-    openLogs(btn.dataset.id, btn.dataset.name);
-  } else {
-    runAction(btn.dataset.id, btn.dataset.name, btn.dataset.action);
-  }
-});
-
-$("logClose").addEventListener("click", closeLogs);
-$("logClear").addEventListener("click", clearLogs);
-$("logCopy").addEventListener("click", copyLogs);
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("logModal").classList.contains("hidden")) closeLogs();
-});
-
-$("logFollow").addEventListener("change", () => { if (state.log.id) connectLogs(); });
-$("logTs").addEventListener("change", () => { if (state.log.id) connectLogs(); });
-$("logTail").addEventListener("change", () => { if (state.log.id) connectLogs(); });
-
-logWrap().addEventListener("scroll", () => {
-  document.documentElement.dataset.atBottom = atBottom() ? "1" : "0";
-});
-
-/* ---------- boot ---------- */
-
-loadSystem();
-setAuto(true);
-
-/* ---------- build info ---------- */
-fetch("/api/build")
-  .then((r) => (r.ok ? r.json() : Promise.reject()))
-  .then((b) => {
-    $("buildTag").textContent =
-      "· build " + b.build + (b.version !== "dev" ? " (" + b.version + ")" : "");
-  })
-  .catch(() => {});
-
-/* ---------- theme ---------- */
+/* TigerDoc — LAN-only Docker Dashboard (essentials) */
 (function () {
-  const KEY = "dashboard-theme";
-  const btn = $("themeToggle");
-  const apply = (t) => {
-    const light = t === "light";
-    document.documentElement.classList.toggle("theme-light", light);
-    btn.textContent = light ? "\u263E" : "\u2600";
-    btn.title = light ? "switch to dark mode" : "switch to light mode";
-    try { localStorage.setItem(KEY, t); } catch (_) {}
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const REFRESH_MS = 5000;
+  const MAX_LOG_LINES = 6000;
+  const MAX_LOG_CHARS = 400000;
+
+  const state = {
+    rows: [],
+    filter: "",
+    stateFilter: "all",
+    projectFilter: "",
+    selectedId: null,
+    selectedRow: null,
+    initialLoaded: false,
+    busy: false,
+    engine: null,
+    refreshTimer: null,
+    inFlight: null,
+    lastRenderKey: "",
+    lastError: "",
+    drawer: {
+      open: false,
+      tab: "overview",
+      fullscreen: false,
+      ws: null,
+      generation: 0,
+      reconnectTimer: null,
+      status: "idle",
+      buf: "",
+      entries: [],
+      trimmed: 0,
+      follow: true,
+      tail: "500",
+      timestamps: false,
+      wrap: true,
+    },
   };
-  apply(localStorage.getItem(KEY) || "dark");
-  btn.addEventListener("click", () => {
-    apply(document.documentElement.classList.contains("theme-light") ? "dark" : "light");
-  });
+
+  /* ---------- helpers ---------- */
+
+  function icon(name, cls) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon" + (cls ? " " + cls : ""));
+    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    use.setAttribute("href", "#i-" + name);
+    svg.appendChild(use);
+    return svg;
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = String(text);
+    return node;
+  }
+
+  function btn(cls, label, title, onClick, iconName) {
+    const b = el("button", cls);
+    b.type = "button";
+    if (title) b.title = title;
+    if (iconName) b.appendChild(icon(iconName));
+    if (label) b.appendChild(el("span", null, label));
+    if (onClick) b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function plural(n, word) {
+    return n + " " + word + (n === 1 ? "" : "s");
+  }
+
+  function stateGroup(s) {
+    const v = String(s || "").toLowerCase();
+    if (v === "running" || v === "restarting") return "running";
+    if (v === "paused") return "paused";
+    if (v === "created") return "stopped";
+    if (["exited", "dead", "removing"].includes(v)) return "stopped";
+    return "other";
+  }
+
+  function isFailedExit(c) {
+    return !!(c && String(c.state || "").toLowerCase() === "exited" && /Exited\s*\(\s*[1-9]\d*\s*\)/i.test(String(c.status || "")));
+  }
+
+  function badgeClass(c) {
+    const s = String(c.state || "unknown").toLowerCase();
+    let cls = "badge " + (["running", "paused", "restarting", "exited", "created", "dead", "removing"].includes(s) ? s : "exited");
+    if (s === "exited" && isFailedExit(c)) cls += " failed";
+    return cls;
+  }
+
+  function projectOf(c) {
+    const labels = c.labels || {};
+    return labels["com.docker.compose.project"] || "";
+  }
+
+  function copyText(text, okMsg) {
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => toast(okMsg, "success")).catch(() => toast("Could not copy to clipboard", "err"));
+    } else {
+      const ta = el("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) {}
+      ta.remove();
+      toast(ok ? okMsg : "Could not copy to clipboard", ok ? "success" : "err");
+    }
+  }
+
+  function formatTime(ms) {
+    const d = new Date(ms);
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function setConn(status) {
+    const dotClass = status === "live" ? "ok" : status === "err" ? "err" : "connecting";
+    for (const id of ["connDot", "topConnDot"]) {
+      $(id).className = "dot " + dotClass;
+    }
+  }
+
+  /* ---------- toasts & status banner ---------- */
+
+  function toast(message, kind) {
+    const region = $("toast");
+    const t = el("div", "toast" + (kind === "err" ? " err" : kind === "success" ? " success" : ""));
+    const iconName = kind === "err" ? "alert" : kind === "success" ? "check-circle" : "info";
+    t.appendChild(icon(iconName));
+    t.appendChild(el("span", "toast-msg", message));
+    const close = btn("toast-close", null, "Dismiss", () => t.remove(), "x");
+    t.appendChild(close);
+    region.appendChild(t);
+    setTimeout(() => { if (t.isConnected) t.remove(); }, kind === "err" ? 8000 : 4500);
+    while (region.children.length > 4) region.firstElementChild.remove();
+  }
+
+  function showStatus(title, text, retry) {
+    $("statusTitle").textContent = title;
+    $("statusText").textContent = text;
+    $("statusRetry").classList.toggle("hidden", !retry);
+    $("statusLine").classList.remove("hidden");
+  }
+
+  function hideStatus() {
+    $("statusLine").classList.add("hidden");
+  }
+
+  /* ---------- API ---------- */
+
+  async function api(path, options) {
+    const res = await fetch(path, Object.assign({ headers: { Accept: "application/json" } }, options || {}));
+    let data = null;
+    const ct = res.headers.get("content-type") || "";
+    if (ct.includes("application/json")) {
+      try { data = await res.json(); } catch (_) {}
+    } else {
+      try { data = await res.text(); } catch (_) {}
+    }
+    if (!res.ok) {
+      const msg = (data && (data.error || data.message)) || (typeof data === "string" && data.trim()) || ("HTTP " + res.status);
+      const e = new Error(String(msg));
+      e.status = res.status;
+      throw e;
+    }
+    return data;
+  }
+
+  async function loadContainers() {
+    if (state.inFlight) {
+      try { await state.inFlight; } catch (_) {}
+    }
+    state.inFlight = (async () => {
+      const [rows, info] = await Promise.all([
+        api("/api/containers"),
+        state.engine ? Promise.resolve(state.engine) : api("/api/system").catch(() => null),
+      ]);
+      state.rows = Array.isArray(rows) ? rows : [];
+      if (info) applyEngine(info);
+      state.initialLoaded = true;
+      state.lastError = "";
+      setConn("live");
+      hideStatus();
+      syncSelectedRow();
+      render();
+    })();
+    try {
+      await state.inFlight;
+    } catch (err) {
+      state.lastError = err.message || "Engine unreachable";
+      setConn("err");
+      $("lastUpdated").textContent = "Connection lost";
+      $("lastUpdated").classList.add("stale");
+      showStatus("Docker engine unreachable", state.lastError + ". Retrying automatically every 5 seconds.", true);
+      if (!state.initialLoaded) {
+        $("loading").classList.add("hidden");
+        $("tableWrap").classList.add("hidden");
+        $("empty").classList.remove("hidden");
+        $("emptyTitle").textContent = "Cannot reach Docker";
+        $("emptyText").textContent = state.lastError;
+        $("emptyClearBtn").classList.add("hidden");
+      }
+    } finally {
+      state.inFlight = null;
+    }
+  }
+
+  function applyEngine(info) {
+    state.engine = info;
+    const host = info.hostname || "local";
+    $("sideEngineHost").textContent = host;
+    $("topHostname").textContent = host;
+    const bits = [info.serverVersion ? "Engine " + info.serverVersion : "Docker engine"];
+    if (info.apiVersion) bits.push("API " + info.apiVersion);
+    const meta = bits.join(" · ");
+    $("sideEngineMeta").textContent = meta;
+    $("footEngineInfo").textContent = "TigerDoc · " + meta;
+  }
+
+  async function runAction(id, action) {
+    const c = state.rows.find((r) => r.id === id);
+    const label = c ? c.name : id;
+    if (state.busyId && state.busyId !== id) return;
+    state.busyId = id;
+    state.busyAction = action;
+    render();
+    try {
+      await api("/api/containers/" + encodeURIComponent(id) + "/" + action, { method: "POST" });
+      toast(action.charAt(0).toUpperCase() + action.slice(1) + " started for " + label, "success");
+      await loadContainers();
+    } catch (err) {
+      toast(action.charAt(0).toUpperCase() + action.slice(1) + " failed: " + err.message, "err");
+    } finally {
+      state.busyId = null;
+      state.busyAction = null;
+      render();
+    }
+  }
+
+  /* ---------- filters & rendering ---------- */
+
+  function matches(c) {
+    if (state.projectFilter && projectOf(c) !== state.projectFilter) return false;
+    const g = stateGroup(c.state);
+    if (state.stateFilter !== "all" && g !== state.stateFilter) return false;
+    const q = state.filter.trim().toLowerCase();
+    if (!q) return true;
+    const hay = [
+      c.name, c.id, c.image, c.command, c.status, projectOf(c),
+      ...(c.ports || []).map(String),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return q.split(/\s+/).every((term) => hay.includes(term));
+  }
+
+  function visibleRows() {
+    return state.rows.filter(matches);
+  }
+
+  function counts() {
+    const out = { all: state.rows.length, running: 0, paused: 0, stopped: 0 };
+    for (const c of state.rows) {
+      const g = stateGroup(c.state);
+      if (g in out) out[g]++;
+    }
+    return out;
+  }
+
+  function render() {
+    const c = counts();
+    for (const key of ["all", "running", "paused", "stopped"]) {
+      $("sideCount" + key.charAt(0).toUpperCase() + key.slice(1)).textContent = String(c[key]);
+      const segCount = document.querySelector('[data-count-for="' + key + '"]');
+      if (segCount) segCount.textContent = String(c[key]);
+    }
+    document.querySelectorAll("[data-state-filter]").forEach((b) => {
+      const active = b.dataset.stateFilter === state.stateFilter && !state.projectFilter;
+      b.classList.toggle("active", active);
+    });
+    document.querySelectorAll("[data-state]").forEach((b) => {
+      const active = b.dataset.state === state.stateFilter;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+    $("pageTitle").textContent = state.projectFilter ? state.projectFilter : "Containers";
+    $("pageSubtitle").textContent = state.projectFilter
+      ? "Containers belonging to this Compose project."
+      : "Live inventory and lifecycle controls for your Docker engine.";
+    $("lastUpdated").textContent = state.lastError ? "Connection lost" : "Updated " + formatTime(Date.now());
+    $("lastUpdated").classList.toggle("stale", !!state.lastError);
+
+    renderComposeNav();
+    renderSearch();
+    renderTable();
+    if (state.drawer.open) renderDrawer();
+  }
+
+  function renderComposeNav() {
+    const projects = new Map();
+    for (const c of state.rows) {
+      const p = projectOf(c);
+      if (p) projects.set(p, (projects.get(p) || 0) + 1);
+    }
+    $("composeNavSection").classList.toggle("hidden", projects.size === 0);
+    const list = $("composeNavList");
+    list.innerHTML = "";
+    for (const [name, n] of [...projects.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      let b = el("button", "nav-filter" + (state.projectFilter === name ? " active" : ""));
+      b.type = "button";
+      b.title = name + " (" + plural(n, "container") + ")";
+      b.appendChild(icon("group"));
+      b.appendChild(el("span", "compose-name", name));
+      b.appendChild(el("span", "nav-count", String(n)));
+      b.addEventListener("click", () => {
+        state.projectFilter = state.projectFilter === name ? "" : name;
+        state.stateFilter = "all";
+        closeSidebar();
+        render();
+      });
+      list.appendChild(b);
+    }
+  }
+
+  function renderSearch() {
+    $("searchClear").classList.toggle("hidden", !state.filter);
+  }
+
+  function renderTable() {
+    const rows = visibleRows();
+    $("count").textContent = plural(rows.length, "container") + (rows.length !== state.rows.length ? " of " + state.rows.length : "");
+    $("loading").classList.toggle("hidden", state.initialLoaded);
+    $("tableWrap").classList.toggle("hidden", !state.initialLoaded || rows.length === 0);
+    $("empty").classList.toggle("hidden", !state.initialLoaded || rows.length > 0);
+    if (!state.initialLoaded || rows.length === 0) {
+      const filtering = !!(state.filter.trim() || state.stateFilter !== "all" || state.projectFilter);
+      $("emptyTitle").textContent = state.lastError ? "Cannot reach Docker" : filtering ? "No matching containers" : "No containers on this engine";
+      $("emptyText").textContent = state.lastError
+        ? state.lastError
+        : filtering
+          ? "Try a different search term or clear the active filters."
+          : "Start a container with Docker or Compose and it will appear here automatically.";
+      $("emptyClearBtn").classList.toggle("hidden", !filtering);
+    }
+
+    const key = JSON.stringify({
+      filter: state.filter, sf: state.stateFilter, pf: state.projectFilter,
+      busy: state.busyId + ":" + state.busyAction, sel: state.selectedId,
+      rows: rows.map((r) => [r.id, r.state, r.status, r.name, r.image, r.ports, r.labels]),
+    });
+    if (state.lastRenderKey === key) return;
+    state.lastRenderKey = key;
+
+    const active = document.activeElement;
+    const focusKey = active && active.dataset && active.dataset.focusKey;
+    const tbody = $("rows");
+    tbody.innerHTML = "";
+    for (const c of rows) tbody.appendChild(buildRow(c));
+    if (focusKey) {
+      const next = tbody.querySelector('[data-focus-key="' + CSS.escape(focusKey) + '"]');
+      if (next) next.focus({ preventScroll: true });
+    }
+  }
+
+  function buildRow(c) {
+    const tr = el("tr", "container-row");
+    tr.dataset.id = c.id;
+    tr.dataset.focusKey = "row:" + c.id;
+    tr.tabIndex = 0;
+    tr.setAttribute("aria-label", c.name + ", " + c.state);
+    if (state.selectedId === c.id) tr.classList.add("selected");
+    tr.addEventListener("click", (e) => {
+      if (e.target.closest("button, a")) return;
+      openDrawer(c.id);
+    });
+    tr.addEventListener("keydown", (e) => {
+      if (e.target !== tr || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      openDrawer(c.id);
+    });
+
+    /* Name */
+    const nameTd = el("td", "cell-name");
+    const nameCell = el("div", "name-cell");
+    const avatar = el("span", "container-avatar");
+    avatar.appendChild(icon("box"));
+    nameCell.appendChild(avatar);
+    const nameMain = el("div", "name-main");
+    const nameBtn = btn("name-link", c.name, "Open " + c.name, (e) => { e.stopPropagation(); openDrawer(c.id); });
+    nameBtn.dataset.focusKey = "name:" + c.id;
+    nameMain.appendChild(nameBtn);
+    const nameSub = el("div", "name-sub");
+    const idBtn = btn("id-copy", c.id.slice(0, 12), "Copy container ID", (e) => { e.stopPropagation(); copyText(c.id, "Container ID copied"); });
+    idBtn.appendChild(icon("copy"));
+    idBtn.dataset.focusKey = "id:" + c.id;
+    nameSub.appendChild(idBtn);
+    const project = projectOf(c);
+    if (project) nameSub.appendChild(el("span", "project-chip", project));
+    nameMain.appendChild(nameSub);
+    nameCell.appendChild(nameMain);
+    nameTd.appendChild(nameCell);
+    tr.appendChild(nameTd);
+
+    /* State */
+    const stateTd = el("td", "cell-state");
+    stateTd.appendChild(el("span", badgeClass(c), c.state));
+    if (c.status) {
+      const sub = el("span", "state-cell-sub" + (isFailedExit(c) ? " exit-error" : ""), c.status);
+      sub.title = c.status;
+      stateTd.appendChild(sub);
+    }
+    tr.appendChild(stateTd);
+
+    /* Image */
+    const imgTd = el("td", "cell-img");
+    const img = el("div", "image-name", c.image || "—");
+    img.title = c.image || "";
+    imgTd.appendChild(img);
+    tr.appendChild(imgTd);
+
+    /* Ports */
+    const portsTd = el("td", "cell-ports");
+    const wrap = el("div", "ports-cell");
+    const ports = Array.isArray(c.ports) ? c.ports : [];
+    const shown = ports.slice(0, 3);
+    for (const p of shown) wrap.appendChild(buildPortChip(p));
+    if (ports.length > 3) wrap.appendChild(el("span", "port-more", "+" + (ports.length - 3) + " more"));
+    if (!ports.length) wrap.appendChild(el("span", "muted-text", "—"));
+    portsTd.appendChild(wrap);
+    tr.appendChild(portsTd);
+
+    /* Actions */
+    const actionsTd = el("td", "cell-actions");
+    const actions = el("div", "row-actions");
+    const s = String(c.state || "").toLowerCase();
+    const busy = state.busyId === c.id;
+    const act = (name, label, title, iconName, cls) => {
+      const b = btn("action-btn action-" + name + (cls ? " " + cls : ""), label, title, (e) => {
+        e.stopPropagation();
+        runAction(c.id, name);
+      }, iconName);
+      b.disabled = busy;
+      if (busy && state.busyAction === name) b.classList.add("spin");
+      b.dataset.focusKey = "act:" + name + ":" + c.id;
+      return b;
+    };
+    if (s === "running" || s === "paused" || s === "restarting") {
+      actions.appendChild(act("stop", null, "Stop", "stop"));
+      actions.appendChild(act("restart", null, "Restart", "restart"));
+      if (s === "running") actions.appendChild(act("pause", null, "Pause", "pause"));
+      else actions.appendChild(act("unpause", null, "Resume", "play"));
+    } else {
+      actions.appendChild(act("start", null, "Start", "play", "action-start"));
+    }
+    const logsBtn = btn("action-btn action-logs", "Logs", "Container details & logs", (e) => { e.stopPropagation(); openDrawer(c.id, "logs"); }, "terminal");
+    logsBtn.dataset.focusKey = "logs:" + c.id;
+    actions.appendChild(logsBtn);
+    actionsTd.appendChild(actions);
+    tr.appendChild(actionsTd);
+    return tr;
+  }
+
+  function parsePort(raw) {
+    const s = String(raw || "");
+    const parts = s.split("->");
+    const right = parts[parts.length - 1] || "";
+    const slash = right.indexOf("/");
+    const privatePort = slash >= 0 ? right.slice(0, slash) : right;
+    const type = slash >= 0 ? right.slice(slash + 1) : "";
+    let ip = "", publicPort = "";
+    if (parts.length > 1) {
+      const left = parts[0];
+      const colon = left.lastIndexOf(":");
+      if (colon >= 0) {
+        ip = left.slice(0, colon).replace(/^\[|\]$/g, "");
+        publicPort = left.slice(colon + 1);
+      } else {
+        publicPort = left;
+      }
+    }
+    return { ip, publicPort, privatePort, type };
+  }
+
+  function buildPortChip(raw) {
+    const p = parsePort(raw);
+    const row = el("span", "port-row");
+    if (p.publicPort) {
+      row.appendChild(el("span", "port-chip port-public", p.publicPort));
+      row.appendChild(el("span", "port-arrow", "→"));
+    }
+    row.appendChild(el("span", "port-chip", p.privatePort || "—"));
+    if (p.type) row.appendChild(el("span", "port-proto", "/" + p.type.toLowerCase()));
+    if (p.publicPort && p.ip && p.ip !== "::" && p.ip !== "0.0.0.0" && p.ip !== "[::]") {
+      const host = p.ip.includes(":") ? "[" + p.ip + "]" : p.ip;
+      const open = el("a", "port-open");
+      open.href = "http://" + host + ":" + p.publicPort;
+      open.target = "_blank";
+      open.rel = "noopener noreferrer";
+      open.title = "Open " + open.href;
+      open.appendChild(icon("arrow-up-right"));
+      open.addEventListener("click", (e) => e.stopPropagation());
+      row.appendChild(open);
+    }
+    return row;
+  }
+
+  /* ---------- sidebar ---------- */
+
+  function openSidebar() {
+    $("sidebar").classList.add("is-open");
+    $("sidebarBackdrop").classList.remove("hidden");
+    $("menuBtn").setAttribute("aria-expanded", "true");
+    document.body.classList.add("sidebar-open");
+    $("sidebarClose").focus();
+  }
+
+  function closeSidebar() {
+    $("sidebar").classList.remove("is-open");
+    $("sidebarBackdrop").classList.add("hidden");
+    $("menuBtn").setAttribute("aria-expanded", "false");
+    document.body.classList.remove("sidebar-open");
+  }
+
+  /* ---------- theme ---------- */
+
+  function applyTheme(light) {
+    document.documentElement.classList.toggle("theme-light", light);
+    document.documentElement.style.colorScheme = light ? "light" : "dark";
+    $("themeIconUse").setAttribute("href", light ? "#i-moon" : "#i-sun");
+    $("themeToggle").title = light ? "Switch to dark theme" : "Switch to light theme";
+  }
+
+  function toggleTheme() {
+    const light = !document.documentElement.classList.contains("theme-light");
+    try { localStorage.setItem("dashboard-theme", light ? "light" : "dark"); } catch (_) {}
+    applyTheme(light);
+  }
+
+  /* ---------- drawer ---------- */
+
+  function syncSelectedRow() {
+    if (!state.selectedId) return;
+    const c = state.rows.find((r) => r.id === state.selectedId);
+    state.selectedRow = c || null;
+    if (!c && state.drawer.open) $("drawerMissingNotice").classList.remove("hidden");
+    else $("drawerMissingNotice").classList.add("hidden");
+  }
+
+  function openDrawer(id, tab) {
+    const c = state.rows.find((r) => r.id === id);
+    if (!c && !state.drawer.open) return;
+    state.selectedId = id;
+    state.selectedRow = c || null;
+    state.drawer.open = true;
+    state.drawer.tab = tab || state.drawer.tab || "overview";
+    if (location.hash !== "#container=" + id) history.replaceState(null, "", "#container=" + id);
+    $("drawerMissingNotice").classList.toggle("hidden", !!c);
+    $("drawerBackdrop").classList.remove("hidden");
+    $("logModal").classList.remove("hidden");
+    document.body.classList.add("drawer-open");
+    requestAnimationFrame(() => {
+      $("drawerBackdrop").classList.add("is-open");
+      $("logModal").classList.add("is-open");
+    });
+    renderDrawer();
+    if (state.drawer.tab === "logs") startLogStream();
+    else stopLogStream();
+    $("logClose").focus();
+  }
+
+  function closeDrawer() {
+    if (!state.drawer.open) return;
+    state.drawer.open = false;
+    state.selectedId = null;
+    state.selectedRow = null;
+    stopLogStream();
+    if (location.hash.startsWith("#container=")) history.replaceState(null, "", location.pathname + location.search);
+    $("drawerBackdrop").classList.remove("is-open");
+    $("logModal").classList.remove("is-open");
+    document.body.classList.remove("drawer-open");
+    setTimeout(() => {
+      if (!state.drawer.open) {
+        $("drawerBackdrop").classList.add("hidden");
+        $("logModal").classList.add("hidden");
+      }
+    }, 220);
+    state.lastRenderKey = "";
+    render();
+  }
+
+  function setDrawerTab(tab) {
+    state.drawer.tab = tab;
+    renderDrawer();
+    if (tab === "logs") startLogStream();
+    else stopLogStream();
+  }
+
+  function renderDrawer() {
+    const c = state.selectedRow;
+    if (!c) {
+      $("logTitle").textContent = "Container";
+      $("drawerStateBadge").textContent = "missing";
+      $("drawerStateBadge").className = "badge exited";
+      $("drawerShortId").textContent = (state.selectedId || "—").slice(0, 12);
+      $("drawerImage").textContent = "—";
+      $("drawerProject").classList.add("hidden");
+      $("drawerLifecycle").innerHTML = "";
+      $("overviewContent").textContent = "This container is no longer listed on the Docker engine.";
+      return;
+    }
+    $("logTitle").textContent = c.name;
+    $("drawerStateBadge").textContent = c.state;
+    $("drawerStateBadge").className = badgeClass(c);
+    $("drawerShortId").textContent = c.id.slice(0, 12);
+    $("drawerImage").textContent = c.image || "—";
+    const project = projectOf(c);
+    $("drawerProject").textContent = project;
+    $("drawerProject").classList.toggle("hidden", !project);
+    renderDrawerLifecycle(c);
+    renderOverview(c);
+
+    $("overviewTab").classList.toggle("active", state.drawer.tab === "overview");
+    $("overviewTab").setAttribute("aria-selected", String(state.drawer.tab === "overview"));
+    $("logsTab").classList.toggle("active", state.drawer.tab === "logs");
+    $("logsTab").setAttribute("aria-selected", String(state.drawer.tab === "logs"));
+    $("overviewPanel").classList.toggle("hidden", state.drawer.tab !== "overview");
+    $("logsPanel").classList.toggle("hidden", state.drawer.tab !== "logs");
+    $("drawerExpandBtn").innerHTML = "";
+    $("drawerExpandBtn").appendChild(icon(state.drawer.fullscreen ? "minimize" : "maximize"));
+    $("logModal").classList.toggle("drawer-fullscreen", state.drawer.fullscreen);
+    updateLogControls();
+  }
+
+  function renderDrawerLifecycle(c) {
+    const host = $("drawerLifecycle");
+    host.innerHTML = "";
+    const s = String(c.state || "").toLowerCase();
+    const busy = state.busyId === c.id;
+    const makeBtn = (action, label, iconName, cls) => {
+      const b = btn("btn btn-sm " + (cls || ""), label, label, () => runAction(c.id, action), iconName);
+      b.disabled = busy;
+      if (busy && state.busyAction === action) b.querySelector(".icon").classList.add("spin");
+      return b;
+    };
+    if (s === "running" || s === "paused" || s === "restarting") {
+      host.appendChild(makeBtn("stop", "Stop", "stop"));
+      host.appendChild(makeBtn("restart", "Restart", "restart"));
+      host.appendChild(s === "running" ? makeBtn("pause", "Pause", "pause") : makeBtn("unpause", "Resume", "play"));
+    } else {
+      host.appendChild(makeBtn("start", "Start", "play"));
+    }
+    host.appendChild(el("span", "drawer-state-note", c.status || s));
+  }
+
+  function renderOverview(c) {
+    const host = $("overviewContent");
+    host.innerHTML = "";
+
+    const infoCard = el("div", "ov-card");
+    infoCard.appendChild(el("div", "ov-card-head", "Container"));
+    const infoBody = el("div", "ov-card-body");
+    const table = el("table", "kv-table");
+    const kv = (k, v) => {
+      const tr = el("tr");
+      tr.appendChild(el("td", "k", k));
+      tr.appendChild(el("td", "v", v == null || v === "" ? "—" : String(v)));
+      table.appendChild(tr);
+    };
+    kv("ID", c.id);
+    kv("State", c.state + (c.status ? " (" + c.status + ")" : ""));
+    kv("Image", c.image);
+    kv("Command", c.command);
+    kv("Created", c.created);
+    infoBody.appendChild(table);
+    infoCard.appendChild(infoBody);
+    host.appendChild(infoCard);
+
+    const ports = Array.isArray(c.ports) ? c.ports : [];
+    if (ports.length) {
+      const portCard = el("div", "ov-card");
+      portCard.appendChild(el("div", "ov-card-head", "Ports"));
+      const portBody = el("div", "ov-card-body");
+      for (const raw of ports) {
+        const p = parsePort(raw);
+        const row = el("div", "ov-port-row");
+        row.appendChild(buildPortChip(raw));
+        const meta = [p.ip, p.type && p.type.toUpperCase()].filter(Boolean).join(" · ");
+        if (meta) row.appendChild(el("div", "ov-port-meta", meta));
+        portBody.appendChild(row);
+      }
+      portCard.appendChild(portBody);
+      host.appendChild(portCard);
+    }
+
+    const labels = c.labels || {};
+    const keys = Object.keys(labels).sort();
+    if (keys.length) {
+      const labelCard = el("div", "ov-card");
+      labelCard.appendChild(el("div", "ov-card-head", "Labels (" + keys.length + ")"));
+      const labelBody = el("div", "ov-card-body");
+      for (const k of keys) {
+        const row = el("div", "label-row");
+        row.appendChild(el("div", "label-key", k));
+        row.appendChild(el("div", "label-val", String(labels[k])));
+        labelBody.appendChild(row);
+      }
+      labelCard.appendChild(labelBody);
+      host.appendChild(labelCard);
+    }
+  }
+
+  /* ---------- ANSI-safe log rendering ---------- */
+
+  const ANSI_RE = /\x1b\[([0-9;]*)m/g;
+
+  function ansiSegmentClass(code) {
+    if (!code) return "";
+    const parts = code.split(";").map((x) => parseInt(x, 10) || 0);
+    const classes = [];
+    for (let i = 0; i < parts.length; i++) {
+      const n = parts[i];
+      if (n === 1) classes.push("ansi-bold");
+      else if (n === 2) classes.push("ansi-dim");
+      else if (n === 3) classes.push("ansi-italic");
+      else if (n === 4) classes.push("ansi-underline");
+      else if (n === 0) return "";
+      else if (n >= 30 && n <= 37) classes.push("ansi-fg-" + n);
+      else if (n >= 90 && n <= 97) classes.push("ansi-fg-" + n);
+      else if (n >= 40 && n <= 47) classes.push("ansi-bg-" + n);
+      else if (n === 38 || n === 48) {
+        const mode = parts[i + 1];
+        if (mode === 5 && parts[i + 2] != null) {
+          i += 2;
+          classes.push(ansi256Class(n, parts[i]));
+        } else if (mode === 2 && parts[i + 2] != null && parts[i + 3] != null && parts[i + 4] != null) {
+          i += 4;
+          const hex = [parts[i - 2], parts[i - 1], parts[i]].map((v) => Math.min(255, Math.max(0, v)).toString(16).padStart(2, "0")).join("");
+          classes.push(ansiColorClass(n, "#" + hex));
+        }
+      }
+    }
+    return classes.join(" ");
+  }
+
+  function ansi256Class(base, idx) {
+    let color;
+    if (idx < 8) color = ["#4b5263", "#f87171", "#4ade80", "#facc15", "#60a5fa", "#c084fc", "#22d3ee", "#e5e7eb"][idx];
+    else if (idx < 16) color = ["#6b7280", "#fca5a5", "#86efac", "#fde047", "#93c5fd", "#d8b4fe", "#67e8f9", "#ffffff"][idx - 8];
+    else if (idx < 232) {
+      const k = idx - 16;
+      const level = (v) => (v === 0 ? 0 : 55 + v * 40);
+      color = "#" + [Math.floor(k / 36), Math.floor(k / 6) % 6, k % 6].map((v) => level(v).toString(16).padStart(2, "0")).join("");
+    } else {
+      const v = 8 + (idx - 232) * 10;
+      color = "#" + v.toString(16).padStart(2, "0").repeat(3);
+    }
+    return ansiColorClass(base, color);
+  }
+
+  const ansiStyles = new Map();
+  function ansiColorClass(base, color) {
+    const key = base + ":" + color;
+    let cls = ansiStyles.get(key);
+    if (!cls) {
+      cls = "ansi-custom-" + ansiStyles.size;
+      const prop = base === 38 ? "color" : "background-color";
+      const style = document.createElement("style");
+      style.textContent = "." + cls + " { " + prop + ": " + color + " !important; }";
+      document.head.appendChild(style);
+      ansiStyles.set(key, cls);
+    }
+    return cls;
+  }
+
+  function appendAnsiText(parent, text, baseClass) {
+    let pos = 0;
+    let cls = "";
+    ANSI_RE.lastIndex = 0;
+    let m;
+    while ((m = ANSI_RE.exec(text)) !== null) {
+      if (m.index > pos) parent.appendChild(el("span", cls || baseClass || null, text.slice(pos, m.index)));
+      cls = ansiSegmentClass(m[1]);
+      pos = ANSI_RE.lastIndex;
+    }
+    if (pos < text.length) parent.appendChild(el("span", cls || baseClass || null, text.slice(pos)));
+  }
+
+  function buildLogLine(entry) {
+    const line = el("span", "line" + (entry.kind === "sys" ? " sys" : entry.kind === "err" ? " err" : ""));
+    let text = entry.text;
+    if (state.drawer.timestamps && entry.kind === "log" && /^\d{4}-\d{2}-\d{2}T/.test(text)) {
+      const sp = text.indexOf(" ");
+      if (sp > 0) {
+        line.appendChild(el("span", "log-ts", text.slice(0, sp)));
+        text = text.slice(sp);
+      }
+    }
+    appendAnsiText(line, text);
+    return line;
+  }
+
+  function updateLogEmptyOverlay() {
+    const L = state.drawer;
+    $("logEmptyOverlay").classList.toggle("hidden", L.entries.length > 0 || L.status === "error");
+  }
+
+  function updateLogFooter() {
+    const L = state.drawer;
+    $("logLineCount").textContent = plural(L.entries.length, "line");
+    $("logTrimNotice").textContent = L.trimmed ? "(" + L.trimmed + " older lines trimmed)" : "";
+    const live = !!L.ws && L.ws.readyState === WebSocket.OPEN;
+    $("tabLiveDot").classList.toggle("hidden", !(live && L.follow));
+    const pill = $("logStatusPill");
+    pill.className = "log-status" + (L.status === "live" ? " live" : L.status === "error" ? " error" : "");
+    $("liveDot").className = "dot " + (L.status === "live" ? "ok" : L.status === "error" ? "err" : "connecting");
+    $("logStatusText").textContent =
+      L.status === "live" ? (L.follow ? "Live" : "Connected (paused)") :
+      L.status === "error" ? "Disconnected · click to retry" :
+      L.status === "done" ? "Stream ended" : "Connecting…";
+    updateLogEmptyOverlay();
+  }
+
+  function updateLogControls() {
+    $("logTail").value = state.drawer.tail;
+    $("logFollow").checked = state.drawer.follow;
+    $("logTs").checked = state.drawer.timestamps;
+    $("logWrap").checked = state.drawer.wrap;
+    $("logOutput").classList.toggle("no-wrap", !state.drawer.wrap);
+  }
+
+  function resetLogBuffer() {
+    const L = state.drawer;
+    L.buf = "";
+    L.entries = [];
+    L.trimmed = 0;
+    $("logOutput").innerHTML = "";
+    updateLogFooter();
+  }
+
+  function logKey() {
+    const L = state.drawer;
+    return [state.selectedId, L.tail, L.timestamps].join(":");
+  }
+
+  function appendLogEntry(text, kind) {
+    const L = state.drawer;
+    const out = $("logOutput");
+    if (L.entries.length >= MAX_LOG_LINES) {
+      L.trimmed++;
+      if (out.firstChild) out.removeChild(out.firstChild);
+      L.entries.shift();
+    }
+    const entry = { text: String(text), kind: kind || "log" };
+    L.entries.push(entry);
+    out.appendChild(buildLogLine(entry));
+    while (out.textContent.length > MAX_LOG_CHARS && out.firstChild) {
+      out.removeChild(out.firstChild);
+      L.entries.shift();
+      L.trimmed++;
+    }
+    if (L.follow) {
+      const sc = $("logScroll");
+      sc.scrollTop = sc.scrollHeight;
+    }
+    updateLogFooter();
+  }
+
+  function flushPartialLog() {
+    const L = state.drawer;
+    if (!L.buf) return;
+    appendLogEntry(L.buf.replace(/\r$/, ""), "log");
+    L.buf = "";
+  }
+
+  function handleLogFrame(data, generation) {
+    const L = state.drawer;
+    if (!state.drawer.open || generation !== L.generation) return;
+    if (typeof data !== "string") return;
+    if (data.startsWith("error: ")) {
+      flushPartialLog();
+      appendLogEntry(data, "err");
+      L.status = "error";
+      updateLogFooter();
+      return;
+    }
+    if (data.endsWith("\n")) {
+      L.buf += data.slice(0, -1);
+      appendLogEntry(L.buf.replace(/\r$/, ""), "log");
+      L.buf = "";
+    } else {
+      L.buf += data;
+    }
+  }
+
+  function stopLogStream() {
+    const L = state.drawer;
+    L.generation++;
+    if (L.reconnectTimer) { clearTimeout(L.reconnectTimer); L.reconnectTimer = null; }
+    if (L.ws) {
+      try { L.ws.onopen = L.ws.onmessage = L.ws.onerror = L.ws.onclose = null; L.ws.close(); } catch (_) {}
+      L.ws = null;
+    }
+    L.status = "idle";
+    updateLogFooter();
+  }
+
+  function startLogStream() {
+    const L = state.drawer;
+    if (!state.drawer.open || !state.selectedId) return;
+    stopLogStream();
+    const generation = L.generation;
+    const previousKey = L.lastKey;
+    const key = logKey();
+    if (key !== previousKey) {
+      resetLogBuffer();
+      L.lastKey = key;
+    }
+    L.status = "connecting";
+    updateLogFooter();
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const params = new URLSearchParams({ id: state.selectedId, tail: L.tail });
+    if (L.follow) params.set("follow", "1");
+    if (L.timestamps) params.set("timestamps", "1");
+    const ws = new WebSocket(proto + "//" + location.host + "/ws/logs?" + params.toString());
+    L.ws = ws;
+    ws.onopen = () => {
+      if (generation !== L.generation) return;
+      L.status = "live";
+      updateLogFooter();
+    };
+    ws.onmessage = (ev) => handleLogFrame(ev.data, generation);
+    ws.onerror = () => {
+      if (generation !== L.generation) return;
+      flushPartialLog();
+      L.status = "error";
+      updateLogFooter();
+    };
+    ws.onclose = (ev) => {
+      if (generation !== L.generation) return;
+      flushPartialLog();
+      if (L.status !== "error") L.status = ev.wasClean ? "done" : "error";
+      updateLogFooter();
+      if (!ev.wasClean) scheduleLogReconnect(generation);
+    };
+  }
+
+  function scheduleLogReconnect(generation) {
+    const L = state.drawer;
+    if (L.reconnectTimer || generation !== L.generation || !state.drawer.open || state.drawer.tab !== "logs") return;
+    L.reconnectTimer = setTimeout(() => {
+      L.reconnectTimer = null;
+      if (generation === L.generation && state.drawer.open && state.drawer.tab === "logs") startLogStream();
+    }, 2500);
+  }
+
+  function getDrawerFocusables() {
+    const drawer = $("logModal");
+    return Array.from(drawer.querySelectorAll("button, input, select, a[href], [tabindex]")).filter((el) => {
+      if (el.disabled || el.closest(".hidden")) return false;
+      if (el.tabIndex < 0) return false;
+      if (el.getAttribute("aria-hidden") === "true") return false;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 || r.height > 0 || el === document.activeElement;
+    });
+  }
+
+  function trapDrawerFocus(e) {
+    const drawer = $("logModal");
+    if (drawer.classList.contains("hidden")) return;
+    const focusables = getDrawerFocusables();
+    if (!focusables.length) { e.preventDefault(); drawer.focus(); return; }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    const outside = !active || active === document.body || active === drawer || !drawer.contains(active);
+    if (e.shiftKey && (active === first || outside)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (active === last || outside)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function isTypingTarget(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  }
+
+  /* ---------- events ---------- */
+
+  function clearFilters() {
+    state.filter = "";
+    state.stateFilter = "all";
+    state.projectFilter = "";
+    $("search").value = "";
+    render();
+  }
+
+  function bind() {
+    $("brandLink").addEventListener("click", (e) => { e.preventDefault(); clearFilters(); closeSidebar(); });
+    $("menuBtn").addEventListener("click", openSidebar);
+    $("sidebarClose").addEventListener("click", closeSidebar);
+    $("sidebarBackdrop").addEventListener("click", closeSidebar);
+    $("themeToggle").addEventListener("click", toggleTheme);
+    $("refreshBtn").addEventListener("click", () => {
+      const b = $("refreshBtn");
+      const use = b.querySelector("use");
+      use.setAttribute("href", "#i-refresh");
+      b.querySelector(".icon").classList.add("spin");
+      loadContainers().finally(() => b.querySelector(".icon").classList.remove("spin"));
+    });
+    $("statusRetry").addEventListener("click", () => loadContainers());
+    $("statusDismiss").addEventListener("click", hideStatus);
+
+    document.querySelectorAll("[data-state-filter]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.stateFilter = b.dataset.stateFilter;
+        state.projectFilter = "";
+        closeSidebar();
+        render();
+      });
+    });
+    document.querySelectorAll("[data-state]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.stateFilter = b.dataset.state;
+        state.projectFilter = "";
+        render();
+      });
+    });
+    $("search").addEventListener("input", (e) => { state.filter = e.target.value; render(); });
+    $("searchClear").addEventListener("click", () => { state.filter = ""; $("search").value = ""; $("search").focus(); render(); });
+    $("emptyClearBtn").addEventListener("click", clearFilters);
+
+    $("logClose").addEventListener("click", closeDrawer);
+    $("drawerBackdrop").addEventListener("click", closeDrawer);
+    $("drawerExpandBtn").addEventListener("click", () => {
+      state.drawer.fullscreen = !state.drawer.fullscreen;
+      renderDrawer();
+    });
+    $("drawerIdCopy").addEventListener("click", () => copyText(state.selectedId, "Container ID copied"));
+    $("overviewTab").addEventListener("click", () => setDrawerTab("overview"));
+    $("logsTab").addEventListener("click", () => setDrawerTab("logs"));
+    $("logStatusPill").addEventListener("click", () => { if (state.drawer.status !== "live") startLogStream(); });
+    $("logTail").addEventListener("change", (e) => { state.drawer.tail = e.target.value; startLogStream(); });
+    $("logFollow").addEventListener("change", (e) => {
+      state.drawer.follow = e.target.checked;
+      if (state.drawer.follow && state.drawer.ws && state.drawer.ws.readyState === WebSocket.OPEN) {
+        startLogStream();
+      } else {
+        updateLogFooter();
+      }
+    });
+    $("logTs").addEventListener("change", (e) => { state.drawer.timestamps = e.target.checked; startLogStream(); });
+    $("logWrap").addEventListener("change", (e) => {
+      state.drawer.wrap = e.target.checked;
+      $("logOutput").classList.toggle("no-wrap", !state.drawer.wrap);
+      if (state.drawer.follow) $("logScroll").scrollTop = $("logScroll").scrollHeight;
+    });
+    $("logCopy").addEventListener("click", () => {
+      copyText(state.drawer.entries.map((e) => e.text).join("\n"), "Logs copied");
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (state.drawer.open) { e.preventDefault(); closeDrawer(); }
+        else if ($("sidebar").classList.contains("is-open")) { e.preventDefault(); closeSidebar(); }
+        else if (state.filter) { e.preventDefault(); state.filter = ""; $("search").value = ""; render(); }
+        return;
+      }
+      if (e.key === "Tab" && state.drawer.open) { trapDrawerFocus(e); return; }
+      if (isTypingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "/") { e.preventDefault(); $("search").focus(); $("search").select(); }
+      else if (e.key === "r" || e.key === "R") { e.preventDefault(); loadContainers(); }
+    });
+
+    window.addEventListener("hashchange", syncHash);
+  }
+
+  function syncHash() {
+    const m = /^#container=([^&]+)/.exec(location.hash);
+    const id = m ? decodeURIComponent(m[1]) : null;
+    if (id && (state.drawer.open ? state.selectedId !== id : true)) openDrawer(id);
+    else if (!id && state.drawer.open) closeDrawer();
+  }
+
+  function init() {
+    applyTheme(document.documentElement.classList.contains("theme-light"));
+    bind();
+    loadContainers().finally(() => {
+      syncHash();
+      state.refreshTimer = setInterval(() => {
+        if (document.visibilityState === "visible" && !state.drawer.open) loadContainers();
+      }, REFRESH_MS);
+    });
+  }
+
+  init();
 })();
