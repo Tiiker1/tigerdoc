@@ -5,6 +5,9 @@ directly to the Docker daemon over the socket and serves a web UI — no
 container, database, or CDN assets. **LAN-only by default**: requests from
 non-private source IPs get `403`.
 
+Full documentation (installation, configuration, security, user guide, API,
+architecture, and troubleshooting): **[Wiki](https://github.com/Tiiker1/tigerdoc/wiki)**.
+
 ## Features
 
 - Single container table with search, state filters, Compose project shortcuts, and 5-second auto-refresh
