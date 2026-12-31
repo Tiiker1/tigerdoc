@@ -12,6 +12,7 @@ architecture, and troubleshooting): **[Wiki](https://github.com/Tiiker1/tigerdoc
 
 - Single container table with search, state filters, Compose project shortcuts, and 5-second auto-refresh
 - Start / stop / restart / pause / unpause containers
+- **Add app** button to create a container (Custom, Node.js, or Python preset; set image/command/ports/env/restart and optionally pull the image)
 - Container drawer with Overview (state, image, command, ports, labels) and live streaming logs over WebSocket (follow, tail, timestamps, wrap, copy)
 - Dark / light theme, responsive
 
@@ -66,11 +67,14 @@ The default allowlist is `10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
 169.254.0.0/16, 127.0.0.0/8, ::1/128, fc00::/7, fe80::/10`. Requests from
 public IPs get `403`. **Do not port-forward the port**, and don't set
 `ALLOW_ALL=true` on a host with a public address. There is no authentication
-yet — the LAN guard is today's protection.
+ yet — the LAN guard is today's protection.
+
+The Docker socket is root-equivalent. The **Add app** / create endpoints can create and start containers (MVP scope: image/command/ports/env/restart only; no host mounts, privileged mode, or host networking). Keep the dashboard on a trusted LAN only.
 
 ## Usage
 
 - Table lists all containers; search filters by name/image/ID/port, sidebar and toolbar filter by state, and Compose projects filter by project label.
+- Click **Add app** to create a container. Choose **Custom container**, **Node.js app**, or **Python app** preset, adjust image/command/ports/env/restart policy, then create (and optionally start). If the image is missing, use **Pull image**.
 - Per-row actions appear per state: start, stop, restart, pause, unpause, and **Logs**.
 - Click a row to open the container drawer; **Logs** offers follow (live), tail size, timestamps, wrap, and copy.
 - Shortcuts: `/` focuses search, `R` refreshes, `Esc` closes the drawer or clears search.
@@ -81,6 +85,8 @@ yet — the LAN guard is today's protection.
 | ------ | ----------------------------- | ----------- |
 | GET    | `/api/system`                 | Engine version, host, counts |
 | GET    | `/api/containers`             | All containers |
+| POST   | `/api/containers/create`      | Create a container (JSON body; optional start) |
+| POST   | `/api/images/pull`            | Pull an image (`{"image":"name:tag"}`) |
 | POST   | `/api/containers/{id}/start`  | Start |
 | POST   | `/api/containers/{id}/stop`   | Stop (graceful, `STOP_TIMEOUT`) |
 | POST   | `/api/containers/{id}/restart`| Restart |
