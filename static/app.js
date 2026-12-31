@@ -330,6 +330,93 @@
     $("searchClear").classList.toggle("hidden", !state.filter);
   }
 
+
+  /* ==================== ADD-APP FEATURE (easy to reverse) ====================
+     To remove: delete this block + add-app markup in index.html + add-app CSS
+     block in style.css + /api/containers/create & /api/images/pull handlers in
+     server.go/docker.go + the add-app wiring lines in bind(). */
+  const ADD_APP_PRESETS = {
+    custom: { image: "", name: "", command: "", hostPort: "", containerPort: "", restart: "no", env: "", start: true, note: "Custom container: provide any image and optional command/ports/env." },
+    nodejs: { image: "node:20-alpine", name: "node-app", command: "node -e \"require('http').createServer((_,r)=>{r.writeHead(200,{'content-type':'text/plain'});r.end('Node.js app running\\n');}).listen(process.env.PORT||3000)\"", hostPort: "3000", containerPort: "3000", restart: "unless-stopped", env: "PORT=3000\nNODE_ENV=production", start: true, note: "Node.js preset runs a tiny built-in HTTP server. Change image/command/ports to run your own Node app image." },
+    python: { image: "python:3.12-alpine", name: "python-app", command: "python -m http.server 8000", hostPort: "8000", containerPort: "8000", restart: "unless-stopped", env: "PYTHONUNBUFFERED=1", start: true, note: "Python preset serves the container working directory over HTTP. Change image/command/ports to run your own Python app image." }
+  };
+  function splitCommand(str) {
+    const out = []; let cur = "", quote = null;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (quote) { if (ch === quote) { quote = null; continue; } if (ch === "\\" && quote === '"' && i + 1 < str.length) { cur += str[++i]; continue; } cur += ch; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; continue; }
+      if (/\s/.test(ch)) { if (cur) { out.push(cur); cur = ""; } continue; }
+      cur += ch;
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  function setAddAppError(msg) { const el = $("addAppError"); if (!el) return; el.textContent = msg || ""; el.classList.toggle("hidden", !msg); }
+  function openAddApp() {
+    const modal = $("addAppModal"), back = $("addAppBackdrop"); if (!modal || !back) return;
+    applyAddAppPreset($("addAppType")?.value || "custom"); setAddAppError(""); $("addAppPullBtn")?.classList.add("hidden");
+    back.classList.remove("hidden"); modal.classList.remove("hidden"); document.body.classList.add("modal-open"); $("addAppType")?.focus();
+  }
+  function closeAddApp() {
+    $("addAppBackdrop")?.classList.add("hidden"); $("addAppModal")?.classList.add("hidden"); document.body.classList.remove("modal-open");
+    setAddAppError(""); if ($("addAppSubmit")) { $("addAppSubmit").disabled = false; $("addAppSubmit").textContent = "Create app"; }
+    if ($("addAppPullBtn")) { $("addAppPullBtn").disabled = false; $("addAppPullBtn").textContent = "Pull image"; }
+  }
+  function applyAddAppPreset(type) {
+    const p = ADD_APP_PRESETS[type] || ADD_APP_PRESETS.custom;
+    $("addAppImage").value = p.image; $("addAppName").value = p.name; $("addAppCommand").value = p.command;
+    $("addAppHostPort").value = p.hostPort; $("addAppContainerPort").value = p.containerPort;
+    $("addAppRestart").value = p.restart; $("addAppEnv").value = p.env; $("addAppStart").checked = !!p.start;
+    $("addAppNote").textContent = p.note; setAddAppError(""); $("addAppPullBtn")?.classList.add("hidden");
+  }
+  function collectAddAppPayload() {
+    const image = $("addAppImage").value.trim(), name = $("addAppName").value.trim(), commandRaw = $("addAppCommand").value.trim();
+    const hostPort = $("addAppHostPort").value.trim(), containerPort = $("addAppContainerPort").value.trim();
+    const restartPolicy = $("addAppRestart").value, start = $("addAppStart").checked, envRaw = $("addAppEnv").value;
+    if (!image) throw new Error("Image is required.");
+    const payload = { image, start, restartPolicy };
+    if (name) payload.name = name;
+    if (commandRaw) payload.cmd = splitCommand(commandRaw);
+    const env = envRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (env.length) { for (const e of env) { if (!e.includes("=") || e.startsWith("=")) throw new Error("Invalid env var: " + e + " (expected KEY=VALUE)"); } payload.env = env; }
+    if (hostPort || containerPort) {
+      if (!hostPort || !containerPort) throw new Error("Both host port and container port are required when mapping a port.");
+      const hp = Number(hostPort), cp = Number(containerPort);
+      if (!Number.isInteger(hp) || !Number.isInteger(cp) || hp < 1 || hp > 65535 || cp < 1 || cp > 65535) throw new Error("Ports must be numbers between 1 and 65535.");
+      payload.ports = [{ hostPort: hp, containerPort: cp, proto: "tcp" }];
+    }
+    return payload;
+  }
+  async function submitAddApp(e) {
+    e.preventDefault();
+    const submit = $("addAppSubmit"), pullBtn = $("addAppPullBtn"); setAddAppError(""); pullBtn.classList.add("hidden");
+    let payload; try { payload = collectAddAppPayload(); } catch (err) { setAddAppError(err.message); return; }
+    submit.disabled = true; submit.textContent = "Creating...";
+    try {
+      const data = await api("/api/containers/create", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify(payload) });
+      toast((data && data.started ? "App started: " : "App created: ") + ((data && (data.name || data.id)) || payload.image), "success");
+      closeAddApp();
+      await loadContainers();
+      if (data && data.id) openDrawer(String(data.id).slice(0, 12), "overview");
+    } catch (err) {
+      const msg = err.message || "Create failed";
+      setAddAppError(msg);
+      if (/no such image|not found|pull access denied|manifest unknown/i.test(msg)) pullBtn.classList.remove("hidden");
+    } finally {
+      submit.disabled = false; submit.textContent = "Create app";
+    }
+  }
+  async function pullAddAppImage() {
+    const image = $("addAppImage").value.trim(); if (!image) { setAddAppError("Image is required before pull."); return; }
+    const pullBtn = $("addAppPullBtn"), submit = $("addAppSubmit"); pullBtn.disabled = true; submit.disabled = true; pullBtn.textContent = "Pulling..."; setAddAppError("");
+    try {
+      await api("/api/images/pull", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify({ image }) });
+      toast("Image pulled: " + image, "success"); pullBtn.classList.add("hidden");
+    } catch (err) { setAddAppError("Pull failed: " + (err.message || err)); }
+    finally { pullBtn.disabled = false; submit.disabled = false; pullBtn.textContent = "Pull image"; }
+  }
+  /* ================== END ADD-APP FEATURE ================== */
   function renderTable() {
     const rows = visibleRows();
     $("count").textContent = plural(rows.length, "container") + (rows.length !== state.rows.length ? " of " + state.rows.length : "");
