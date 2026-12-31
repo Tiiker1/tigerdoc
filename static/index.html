@@ -44,6 +44,7 @@
     <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/></symbol>
     <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   </svg>
 
   <div class="app-shell" id="appShell">
@@ -102,7 +103,9 @@
 
         <div class="topbar-right">
           <!-- add-app feature: easy to reverse - remove this button + #addAppModal block + JS/CSS add-app handlers -->
-          <button class="btn btn-sm btn-accent" id="addAppBtn" type="button" title="Add app (create container)">Add app</button>
+          <button class="icon-btn" id="addAppBtn" type="button" title="Add app" aria-label="Add app">
+            <svg class="icon"><use href="#i-plus"/></svg>
+          </button>
           <button class="icon-btn" id="refreshBtn" type="button" title="Refresh now (R)" aria-label="Refresh containers">
             <svg class="icon"><use href="#i-refresh"/></svg>
           </button>
