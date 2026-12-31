@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -326,4 +327,87 @@ func TestConfigAllowed(t *testing.T) {
 			t.Errorf("allowed(%s) = %v, want %v", c.ip, got, c.want)
 		}
 	}
+}
+
+
+func newMockDaemonWithCreate(t *testing.T) *mockDaemon {
+	t.Helper()
+	m := &mockDaemon{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/_ping", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"ServerVersion":"27.0.1","ApiVersion":"1.46","Name":"lab-host","OSType":"linux","Architecture":"x86_64","Containers":2,"ContainersRunning":1,"ContainersPaused":0,"ContainersStopped":1})
+	})
+	mux.HandleFunc("/containers/json", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{})
+	})
+	mux.HandleFunc("/containers/create", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		m.mu.Lock()
+		m.actions = append(m.actions, "create:"+r.URL.Query().Get("name"))
+		if img, _ := body["Image"].(string); img != "" { m.actions = append(m.actions, "image:"+img) }
+		if env, _ := body["Env"].([]any); len(env) > 0 { m.actions = append(m.actions, fmt.Sprintf("env:%d", len(env))) }
+		m.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"Id":"new1234567890abcd","Warnings":[]string{}})
+	})
+	mux.HandleFunc("/images/create", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock(); m.actions = append(m.actions, "pull:"+r.URL.Query().Get("fromImage")+":"+r.URL.Query().Get("tag")); m.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"status":"ok"})
+	})
+	mux.HandleFunc("/containers/", func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/containers/")
+		parts := strings.SplitN(path, "/", 2)
+		id, action := parts[0], ""
+		if len(parts) == 2 { action = parts[1] }
+		m.mu.Lock(); m.actions = append(m.actions, r.Method+" /containers/"+id+"/"+action); m.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	m.srv = httptest.NewServer(mux)
+	t.Cleanup(m.srv.Close)
+	return m
+}
+
+func TestCreateContainer(t *testing.T) {
+	daemon := newMockDaemonWithCreate(t)
+	ts := startDashboard(t, daemon, nil)
+	body := map[string]any{"name":"my-node","image":"node:20-alpine","cmd":[]string{"node","-e","console.log('hi')"},"env":[]string{"PORT=3000"},"ports":[]map[string]any{{"hostPort":3000,"containerPort":3000,"proto":"tcp"}},"restartPolicy":"unless-stopped","start":true}
+	b,_ := json.Marshal(body)
+	res, err := http.Post(ts.URL+"/api/containers/create", "application/json", bytes.NewReader(b))
+	if err != nil { t.Fatal(err) }
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusAccepted { raw,_ := io.ReadAll(res.Body); t.Fatalf("status=%d body=%s", res.StatusCode, raw) }
+	var got map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil { t.Fatal(err) }
+	if got["id"] != "new123456789" { t.Fatalf("unexpected id: %v", got["id"]) }
+	if got["started"] != true { t.Fatalf("expected started true, got %v", got["started"]) }
+	joined := strings.Join(daemon.seenActions(), "|")
+	for _, want := range []string{"create:my-node","image:node:20-alpine","POST /containers/new1234567890abcd/start"} {
+		if !strings.Contains(joined, want) { t.Fatalf("missing %q in actions: %v", want, daemon.seenActions()) }
+	}
+}
+
+func TestCreateContainerValidation(t *testing.T) {
+	daemon := newMockDaemonWithCreate(t)
+	ts := startDashboard(t, daemon, nil)
+	cases := []map[string]any{{"image":""},{"image":"nginx","name":"bad name"},{"image":"nginx","restartPolicy":"wat"},{"image":"nginx","env":[]string{"NOPE"}},{"image":"nginx","ports":[]map[string]any{{"hostPort":70000,"containerPort":80,"proto":"tcp"}}}}
+	for i, body := range cases {
+		b,_ := json.Marshal(body)
+		res, err := http.Post(ts.URL+"/api/containers/create", "application/json", bytes.NewReader(b))
+		if err != nil { t.Fatal(err) }
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest { t.Fatalf("case %d: want 400 got %d", i, res.StatusCode) }
+	}
+}
+
+func TestPullImage(t *testing.T) {
+	daemon := newMockDaemonWithCreate(t)
+	ts := startDashboard(t, daemon, nil)
+	b,_ := json.Marshal(map[string]any{"image":"python:3.12-alpine"})
+	res, err := http.Post(ts.URL+"/api/images/pull", "application/json", bytes.NewReader(b))
+	if err != nil { t.Fatal(err) }
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK { raw,_ := io.ReadAll(res.Body); t.Fatalf("status=%d body=%s", res.StatusCode, raw) }
+	joined := strings.Join(daemon.seenActions(), "|")
+	if !strings.Contains(joined, "pull:python:3.12-alpine") { t.Fatalf("missing pull action: %v", daemon.seenActions()) }
 }

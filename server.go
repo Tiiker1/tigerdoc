@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -43,6 +45,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/build", s.handleBuild)
 	mux.HandleFunc("GET /api/containers", s.handleListContainers)
+	// add-app feature (create container + pull image). Keep handler names explicit for easy reversal.
+	mux.HandleFunc("POST /api/containers/create", s.handleCreateContainer)
+	mux.HandleFunc("POST /api/images/pull", s.handlePullImage)
 
 	actions := []string{"start", "stop", "restart", "pause", "unpause"}
 	for _, action := range actions {
@@ -110,6 +115,166 @@ func (s *Server) handleBuild(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"version": version, "build": buildTime})
 }
 
+func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var in CreateContainerRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	req, err := normalizeCreateContainerRequest(in)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
+	defer cancel()
+	res, err := s.docker.CreateContainer(ctx, req)
+	if err != nil {
+		// If container was created but start failed, surface as conflict with details.
+		if res != nil && res.ID != "" {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    err.Error(),
+				"id":       res.ID,
+				"name":     res.Name,
+				"warnings": res.Warnings,
+			})
+			return
+		}
+		writeError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	if res.Started {
+		status = http.StatusAccepted
+	}
+	writeJSON(w, status, res)
+}
+
+func (s *Server) handlePullImage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	var in PullImageRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	image := strings.TrimSpace(in.Image)
+	if image == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "image is required"})
+		return
+	}
+	if len(image) > 256 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "image is too long"})
+		return
+	}
+	// Pull can take a while; give it a generous bounded timeout.
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	if err := s.docker.PullImage(ctx, image); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ok": "pulled", "image": image})
+}
+
+func normalizeCreateContainerRequest(in CreateContainerRequest) (CreateContainerRequest, error) {
+	out := in
+	out.Name = strings.TrimSpace(in.Name)
+	out.Image = strings.TrimSpace(in.Image)
+	out.RestartPolicy = strings.TrimSpace(strings.ToLower(in.RestartPolicy))
+	if out.Image == "" {
+		return out, fmt.Errorf("image is required")
+	}
+	if len(out.Image) > 256 {
+		return out, fmt.Errorf("image is too long")
+	}
+	if out.Name != "" {
+		if len(out.Name) > 128 {
+			return out, fmt.Errorf("name is too long")
+		}
+		for i, r := range out.Name {
+			ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == '-'
+			if !ok || (i == 0 && (r == '.' || r == '-')) {
+				return out, fmt.Errorf("invalid container name %q", out.Name)
+			}
+		}
+	}
+	switch out.RestartPolicy {
+	case "", "no", "always", "unless-stopped", "on-failure":
+	default:
+		return out, fmt.Errorf("invalid restartPolicy %q", out.RestartPolicy)
+	}
+	if len(out.Env) > 100 {
+		return out, fmt.Errorf("too many environment variables")
+	}
+	cleanEnv := make([]string, 0, len(out.Env))
+	for _, e := range in.Env {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		if !strings.Contains(e, "=") || strings.HasPrefix(e, "=") {
+			return out, fmt.Errorf("invalid env var %q (expected KEY=VALUE)", e)
+		}
+		if strings.ContainsAny(e, "\n\r\x00") {
+			return out, fmt.Errorf("invalid env var %q", e)
+		}
+		cleanEnv = append(cleanEnv, e)
+	}
+	out.Env = cleanEnv
+	if len(out.Cmd) > 64 {
+		return out, fmt.Errorf("command has too many arguments")
+	}
+	cleanCmd := make([]string, 0, len(out.Cmd))
+	for _, a := range in.Cmd {
+		if strings.ContainsRune(a, '\x00') {
+			return out, fmt.Errorf("invalid command argument")
+		}
+		if strings.TrimSpace(a) == "" && len(in.Cmd) > 1 {
+			continue
+		}
+		cleanCmd = append(cleanCmd, a)
+	}
+	// Treat single empty-string command as no command.
+	if len(cleanCmd) == 1 && strings.TrimSpace(cleanCmd[0]) == "" {
+		cleanCmd = nil
+	}
+	out.Cmd = cleanCmd
+
+	if len(out.Ports) > 50 {
+		return out, fmt.Errorf("too many port mappings")
+	}
+	cleanPorts := make([]PortBindingRequest, 0, len(out.Ports))
+	seen := map[string]bool{}
+	for _, p := range in.Ports {
+		proto := strings.ToLower(strings.TrimSpace(p.Proto))
+		if proto == "" {
+			proto = "tcp"
+		}
+		if proto != "tcp" && proto != "udp" {
+			return out, fmt.Errorf("invalid port protocol %q", p.Proto)
+		}
+		if p.ContainerPort < 1 || p.ContainerPort > 65535 || p.HostPort < 1 || p.HostPort > 65535 {
+			return out, fmt.Errorf("port numbers must be between 1 and 65535")
+		}
+		ip := strings.TrimSpace(p.HostIP)
+		if ip != "" && net.ParseIP(ip) == nil {
+			return out, fmt.Errorf("invalid host IP %q", p.HostIP)
+		}
+		key := fmt.Sprintf("%s:%d:%d/%s", ip, p.HostPort, p.ContainerPort, proto)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		cleanPorts = append(cleanPorts, PortBindingRequest{HostIP: ip, HostPort: p.HostPort, ContainerPort: p.ContainerPort, Proto: proto})
+	}
+	out.Ports = cleanPorts
+	return out, nil
+}
 func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
 	defer cancel()

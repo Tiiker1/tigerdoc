@@ -501,3 +501,34 @@ tr:hover .id-copy .icon, .id-copy:focus-visible .icon, .id-copy:hover .icon { op
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+
+/* add-app feature styles (easy to reverse): remove this block */
+.btn-accent { background: var(--accent); color: #1a1005; border-color: transparent; font-weight: 700; }
+.btn-accent:hover { filter: brightness(1.06); }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(8,10,14,.55); z-index: 60; }
+.modal { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 20px; overflow: auto; }
+.modal-card { width: min(760px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow); }
+.modal-head { display:flex; justify-content:space-between; gap:16px; align-items:flex-start; padding: 22px 22px 0; }
+.modal-head h2 { margin: 6px 0 4px; font-size: 28px; letter-spacing: -.02em; }
+.modal-sub { color: var(--muted); font-size: 13px; margin:0; }
+.modal-body { padding: 18px 22px 22px; display:flex; flex-direction:column; gap: 14px; }
+.field { display:flex; flex-direction:column; gap:6px; }
+.field > span { font-size: 12px; color: var(--muted); font-weight: 600; }
+.field-grid { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.input { width:100%; min-width:0; background: var(--bg-soft); color: var(--text); border:1px solid var(--border); border-radius: 10px; padding: 10px 12px; font: inherit; font-size: 13px; }
+.input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); border-color: var(--accent); }
+.textarea { resize: vertical; min-height: 72px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.field-check { justify-content:flex-end; }
+.field-check .toggle-chip { margin-top: 2px; width: fit-content; }
+.modal-note { font-size: 12px; color: var(--muted); background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; line-height: 1.5; }
+.modal-error { font-size: 12px; color: #ffb4a8; background: rgba(176,59,42,.12); border: 1px solid rgba(176,59,42,.35); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; }
+.modal-actions { display:flex; justify-content:flex-end; gap:10px; padding-top: 4px; flex-wrap: wrap; }
+body.modal-open { overflow: hidden; }
+@media (max-width: 720px) {
+  .modal { padding: 10px; align-items: flex-end; }
+  .modal-card { border-radius: 16px 16px 0 0; }
+  .field-grid { grid-template-columns: 1fr; }
+  .modal-head h2 { font-size: 24px; }
+}
+/* end add-app feature styles */

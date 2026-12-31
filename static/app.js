@@ -1041,6 +1041,15 @@
 
     $("logClose").addEventListener("click", closeDrawer);
     $("drawerBackdrop").addEventListener("click", closeDrawer);
+
+    // add-app feature wiring
+    $("addAppBtn")?.addEventListener("click", openAddApp);
+    $("addAppClose")?.addEventListener("click", closeAddApp);
+    $("addAppCancel")?.addEventListener("click", closeAddApp);
+    $("addAppBackdrop")?.addEventListener("click", closeAddApp);
+    $("addAppForm")?.addEventListener("submit", submitAddApp);
+    $("addAppType")?.addEventListener("change", (e) => applyAddAppPreset(e.target.value));
+    $("addAppPullBtn")?.addEventListener("click", pullAddAppImage);
     $("drawerExpandBtn").addEventListener("click", () => {
       state.drawer.fullscreen = !state.drawer.fullscreen;
       renderDrawer();
@@ -1070,6 +1079,8 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        const addAppModal = $("addAppModal");
+        if (addAppModal && !addAppModal.classList.contains("hidden")) { e.preventDefault(); closeAddApp(); return; }
         if (state.drawer.open) { e.preventDefault(); closeDrawer(); }
         else if ($("sidebar").classList.contains("is-open")) { e.preventDefault(); closeSidebar(); }
         else if (state.filter) { e.preventDefault(); state.filter = ""; $("search").value = ""; render(); }

@@ -242,6 +242,187 @@ func (d *Docker) ListContainers(ctx context.Context) ([]ContainerRow, error) {
 	return rows, nil
 }
 
+/* ---------- Create container (add-app feature) ---------- */
+
+type PortBindingRequest struct {
+	HostIP        string `json:"hostIp,omitempty"`
+	HostPort      int    `json:"hostPort"`
+	ContainerPort int    `json:"containerPort"`
+	Proto         string `json:"proto,omitempty"` // tcp|udp
+}
+
+type CreateContainerRequest struct {
+	Name          string               `json:"name,omitempty"`
+	Image         string               `json:"image"`
+	Cmd           []string             `json:"cmd,omitempty"`
+	Env           []string             `json:"env,omitempty"`
+	Ports         []PortBindingRequest `json:"ports,omitempty"`
+	RestartPolicy string               `json:"restartPolicy,omitempty"` // no|always|unless-stopped|on-failure
+	Start         bool                 `json:"start,omitempty"`
+}
+
+type CreateContainerResponse struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Started  bool     `json:"started"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+type dockerPortBinding struct {
+	HostIP   string `json:"HostIp,omitempty"`
+	HostPort string `json:"HostPort"`
+}
+
+type dockerRestartPolicy struct {
+	Name string `json:"Name,omitempty"`
+}
+
+type dockerHostConfig struct {
+	PortBindings  map[string][]dockerPortBinding `json:"PortBindings,omitempty"`
+	RestartPolicy dockerRestartPolicy             `json:"RestartPolicy,omitempty"`
+}
+
+type dockerCreateConfig struct {
+	Image        string              `json:"Image"`
+	Cmd          []string            `json:"Cmd,omitempty"`
+	Env          []string            `json:"Env,omitempty"`
+	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
+	HostConfig   dockerHostConfig    `json:"HostConfig,omitempty"`
+}
+
+type dockerCreateResponse struct {
+	ID       string   `json:"Id"`
+	Warnings []string `json:"Warnings"`
+}
+
+func (d *Docker) CreateContainer(ctx context.Context, req CreateContainerRequest) (*CreateContainerResponse, error) {
+	if strings.TrimSpace(req.Image) == "" {
+		return nil, fmt.Errorf("image is required")
+	}
+	cfg := dockerCreateConfig{
+		Image: strings.TrimSpace(req.Image),
+	}
+	if len(req.Cmd) > 0 {
+		cfg.Cmd = append([]string{}, req.Cmd...)
+	}
+	if len(req.Env) > 0 {
+		cfg.Env = append([]string{}, req.Env...)
+	}
+	if len(req.Ports) > 0 {
+		cfg.ExposedPorts = map[string]struct{}{}
+		cfg.HostConfig.PortBindings = map[string][]dockerPortBinding{}
+		for _, p := range req.Ports {
+			proto := strings.ToLower(strings.TrimSpace(p.Proto))
+			if proto == "" {
+				proto = "tcp"
+			}
+			key := fmt.Sprintf("%d/%s", p.ContainerPort, proto)
+			cfg.ExposedPorts[key] = struct{}{}
+			cfg.HostConfig.PortBindings[key] = append(cfg.HostConfig.PortBindings[key], dockerPortBinding{
+				HostIP:   strings.TrimSpace(p.HostIP),
+				HostPort: fmt.Sprintf("%d", p.HostPort),
+			})
+		}
+	}
+	rp := strings.TrimSpace(req.RestartPolicy)
+	if rp != "" && rp != "no" {
+		cfg.HostConfig.RestartPolicy = dockerRestartPolicy{Name: rp}
+	}
+
+	path := "/containers/create"
+	name := strings.TrimSpace(req.Name)
+	if name != "" {
+		path += "?name=" + url.QueryEscape(name)
+	}
+
+	var raw dockerCreateResponse
+	if err := d.post(ctx, path, cfg, &raw); err != nil {
+		return nil, err
+	}
+	id := raw.ID
+	shortID := id
+	if len(shortID) > 12 {
+		shortID = shortID[:12]
+	}
+	res := &CreateContainerResponse{ID: shortID, Name: name, Warnings: raw.Warnings}
+	if req.Start {
+		if err := d.Control(ctx, id, "start", 0); err != nil {
+			return res, fmt.Errorf("container created (%s) but failed to start: %w", shortID, err)
+		}
+		res.Started = true
+	}
+	return res, nil
+}
+
+type PullImageRequest struct {
+	Image string `json:"image"`
+}
+
+func (d *Docker) PullImage(ctx context.Context, image string) error {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return fmt.Errorf("image is required")
+	}
+	fromImage, tag := splitImageRef(image)
+	params := url.Values{}
+	params.Set("fromImage", fromImage)
+	if tag != "" {
+		params.Set("tag", tag)
+	}
+	path := "/images/create?" + params.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.baseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode >= 400 {
+		var apiErr apiError
+		if err := json.Unmarshal(body, &apiErr); err == nil && apiErr.Message != "" {
+			return fmt.Errorf("docker %s %s -> %d: %s", req.Method, req.URL.Path, resp.StatusCode, apiErr.Message)
+		}
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = resp.Status
+		}
+		return fmt.Errorf("docker %s %s -> %d: %s", req.Method, req.URL.Path, resp.StatusCode, msg)
+	}
+	// Pull stream is JSON lines; detect final error object.
+	for _, line := range bytes.Split(body, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var obj struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(line, &obj); err == nil && obj.Error != "" {
+			return fmt.Errorf("pull image: %s", obj.Error)
+		}
+	}
+	return nil
+}
+
+func splitImageRef(image string) (string, string) {
+	tag := ""
+	name := image
+	// Digest form name@sha256:...
+	if at := strings.Index(name, "@"); at > 0 {
+		// keep digest attached to fromImage; Docker accepts fromImage with @digest and no tag
+		return name, ""
+	}
+	lastSlash := strings.LastIndex(name, "/")
+	lastColon := strings.LastIndex(name, ":")
+	if lastColon > lastSlash {
+		tag = name[lastColon+1:]
+		name = name[:lastColon]
+	}
+	return name, tag
+}
 /* ---------- Control ---------- */
 
 func (d *Docker) Control(ctx context.Context, id, action string, stopTimeout time.Duration) error {

@@ -101,6 +101,8 @@
         </div>
 
         <div class="topbar-right">
+          <!-- add-app feature: easy to reverse - remove this button + #addAppModal block + JS/CSS add-app handlers -->
+          <button class="btn btn-sm btn-accent" id="addAppBtn" type="button" title="Add app (create container)">Add app</button>
           <button class="icon-btn" id="refreshBtn" type="button" title="Refresh now (R)" aria-label="Refresh containers">
             <svg class="icon"><use href="#i-refresh"/></svg>
           </button>
@@ -250,6 +252,59 @@
       </div>
     </div>
   </aside>
+
+
+  <!-- add-app feature modal (easy to reverse): remove this whole block -->
+  <div class="modal-backdrop hidden" id="addAppBackdrop"></div>
+  <div class="modal hidden" id="addAppModal" role="dialog" aria-modal="true" aria-labelledby="addAppTitle" tabindex="-1">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="eyebrow"><span class="eyebrow-dot"></span>ADD APP</div>
+          <h2 id="addAppTitle">Add app</h2>
+          <p class="modal-sub">Create a container from an image. Presets for Node.js and Python are included.</p>
+        </div>
+        <button class="icon-btn" id="addAppClose" type="button" aria-label="Close add app dialog"><svg class="icon"><use href="#i-x"/></svg></button>
+      </div>
+      <form id="addAppForm" class="modal-body" novalidate>
+        <label class="field"><span>App type</span>
+          <select id="addAppType" class="sel input">
+            <option value="custom">Custom container</option>
+            <option value="nodejs">Node.js app</option>
+            <option value="python">Python app</option>
+          </select>
+        </label>
+        <div class="field-grid">
+          <label class="field"><span>Image *</span><input id="addAppImage" class="input" type="text" placeholder="e.g. nginx:alpine" required></label>
+          <label class="field"><span>Container name</span><input id="addAppName" class="input" type="text" placeholder="optional"></label>
+        </div>
+        <label class="field"><span>Command (optional)</span><input id="addAppCommand" class="input" type="text" placeholder="e.g. node server.js / python -m http.server 8000"></label>
+        <div class="field-grid">
+          <label class="field"><span>Host port</span><input id="addAppHostPort" class="input" type="number" min="1" max="65535" placeholder="e.g. 8080"></label>
+          <label class="field"><span>Container port</span><input id="addAppContainerPort" class="input" type="number" min="1" max="65535" placeholder="e.g. 80"></label>
+        </div>
+        <div class="field-grid">
+          <label class="field"><span>Restart policy</span>
+            <select id="addAppRestart" class="sel input">
+              <option value="no">No</option>
+              <option value="unless-stopped">Unless stopped</option>
+              <option value="always">Always</option>
+              <option value="on-failure">On failure</option>
+            </select>
+          </label>
+          <label class="field field-check"><span>Start after create</span><label class="toggle-chip"><input type="checkbox" id="addAppStart" checked><span>Start container</span></label></label>
+        </div>
+        <label class="field"><span>Environment variables (one per line, KEY=VALUE)</span><textarea id="addAppEnv" class="input textarea" rows="3" placeholder="NODE_ENV=production"></textarea></label>
+        <div class="modal-note" id="addAppNote">Uses an existing local/registry image and command. Host source-folder mounts/build-from-source are not included in this MVP.</div>
+        <div class="modal-error hidden" id="addAppError" role="alert"></div>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="addAppCancel">Cancel</button>
+          <button type="button" class="btn hidden" id="addAppPullBtn">Pull image</button>
+          <button type="submit" class="btn btn-accent" id="addAppSubmit">Create app</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <div id="toast" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 
