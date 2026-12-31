@@ -332,14 +332,27 @@
 
 
   /* ==================== ADD-APP FEATURE (easy to reverse) ====================
-     To remove: delete this block + add-app markup in index.html + add-app CSS
-     block in style.css + /api/containers/create & /api/images/pull handlers in
+     Two simple flows: import files (zip / files / server folder) or use an
+     existing Docker image. To remove: delete this block + add-app markup in
+     index.html + add-app CSS in style.css + apps.go + add-app handlers in
      server.go/docker.go + the add-app wiring lines in bind(). */
-  const ADD_APP_PRESETS = {
-    custom: { image: "", name: "", command: "", hostPort: "", containerPort: "", restart: "no", env: "", start: true, note: "Custom container: provide any image and optional command/ports/env." },
-    nodejs: { image: "node:20-alpine", name: "node-app", command: "node -e \"require('http').createServer((_,r)=>{r.writeHead(200,{'content-type':'text/plain'});r.end('Node.js app running\\n');}).listen(process.env.PORT||3000)\"", hostPort: "3000", containerPort: "3000", restart: "unless-stopped", env: "PORT=3000\nNODE_ENV=production", start: true, note: "Node.js preset runs a tiny built-in HTTP server. Change image/command/ports to run your own Node app image." },
-    python: { image: "python:3.12-alpine", name: "python-app", command: "python -m http.server 8000", hostPort: "8000", containerPort: "8000", restart: "unless-stopped", env: "PYTHONUNBUFFERED=1", start: true, note: "Python preset serves the container working directory over HTTP. Change image/command/ports to run your own Python app image." }
-  };
+  const ADD_APP_DEFAULTS = { nodejs: 3000, python: 8000, static: 8080 };
+  const ADD_APP_IMAGE_HINTS = [
+    ["nginx", 8080, 80], ["caddy", 8080, 80], ["apache", 8080, 80], ["httpd", 8080, 80],
+    ["traefik", 8080, 80], ["node", 3000, 3000], ["python", 8000, 8000],
+    ["postgres", 5432, 5432], ["mysql", 3306, 3306], ["mariadb", 3306, 3306],
+    ["redis", 6379, 6379], ["grafana", 3000, 3000], ["portainer", 9000, 9000],
+  ];
+  const addAppState = { mode: "import", files: [] };
+
+  function validPort(n) { return Number.isInteger(n) && n >= 1 && n <= 65535; }
+  function fileRelativePath(f) { return f.webkitRelativePath || f.name; }
+  function setAddAppError(msg) {
+    const el = $("addAppError");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.classList.toggle("hidden", !msg);
+  }
   function splitCommand(str) {
     const out = []; let cur = "", quote = null;
     for (let i = 0; i < str.length; i++) {
@@ -352,69 +365,168 @@
     if (cur) out.push(cur);
     return out;
   }
-  function setAddAppError(msg) { const el = $("addAppError"); if (!el) return; el.textContent = msg || ""; el.classList.toggle("hidden", !msg); }
-  function openAddApp() {
-    const modal = $("addAppModal"), back = $("addAppBackdrop"); if (!modal || !back) return;
-    applyAddAppPreset($("addAppType")?.value || "custom"); setAddAppError(""); $("addAppPullBtn")?.classList.add("hidden");
-    back.classList.remove("hidden"); modal.classList.remove("hidden"); document.body.classList.add("modal-open"); $("addAppType")?.focus();
+  function suggestedAppName(raw) {
+    return String(raw || "").replace(/\.zip$/i, "").replace(/[^a-zA-Z0-9_.-]/g, "-").replace(/^[^a-zA-Z0-9]+/, "").slice(0, 64);
   }
-  function closeAddApp() {
-    $("addAppBackdrop")?.classList.add("hidden"); $("addAppModal")?.classList.add("hidden"); document.body.classList.remove("modal-open");
-    setAddAppError(""); if ($("addAppSubmit")) { $("addAppSubmit").disabled = false; $("addAppSubmit").textContent = "Create app"; }
-    if ($("addAppPullBtn")) { $("addAppPullBtn").disabled = false; $("addAppPullBtn").textContent = "Pull image"; }
+  function setAddAppMode(mode) {
+    addAppState.mode = mode;
+    document.querySelectorAll("[data-addapp-mode]").forEach((tab) => {
+      const active = tab.dataset.addappMode === mode;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    $("addAppImportPanel").classList.toggle("hidden", mode !== "import");
+    $("addAppImagePanel").classList.toggle("hidden", mode !== "image");
+    $("addAppNote").textContent = mode === "import"
+      ? "Imported files stay on the server and are mounted into the container, so you can edit them anytime."
+      : "Runs any local or registry image. Missing images are pulled automatically.";
+    setAddAppError("");
+    if (mode === "image") suggestImagePort(); else suggestImportPort();
   }
-  function applyAddAppPreset(type) {
-    const p = ADD_APP_PRESETS[type] || ADD_APP_PRESETS.custom;
-    $("addAppImage").value = p.image; $("addAppName").value = p.name; $("addAppCommand").value = p.command;
-    $("addAppHostPort").value = p.hostPort; $("addAppContainerPort").value = p.containerPort;
-    $("addAppRestart").value = p.restart; $("addAppEnv").value = p.env; $("addAppStart").checked = !!p.start;
-    $("addAppNote").textContent = p.note; setAddAppError(""); $("addAppPullBtn")?.classList.add("hidden");
+  function suggestImportPort() {
+    if ($("addAppPort").value.trim()) return;
+    const runtime = $("addAppRuntime").value;
+    if (ADD_APP_DEFAULTS[runtime]) { $("addAppPort").value = ADD_APP_DEFAULTS[runtime]; return; }
+    const names = addAppState.files.map(fileRelativePath).join("\n").toLowerCase();
+    if (names.includes("package.json")) $("addAppPort").value = 3000;
+    else if (names.includes("requirements.txt") || names.includes(".py")) $("addAppPort").value = 8000;
+    else if (names.includes(".html")) $("addAppPort").value = 8080;
   }
-  function collectAddAppPayload() {
-    const image = $("addAppImage").value.trim(), name = $("addAppName").value.trim(), commandRaw = $("addAppCommand").value.trim();
-    const hostPort = $("addAppHostPort").value.trim(), containerPort = $("addAppContainerPort").value.trim();
-    const restartPolicy = $("addAppRestart").value, start = $("addAppStart").checked, envRaw = $("addAppEnv").value;
-    if (!image) throw new Error("Image is required.");
-    const payload = { image, start, restartPolicy };
+  function suggestImagePort() {
+    const image = $("addAppImage").value.trim().toLowerCase();
+    if (!image || $("addAppPort").value.trim()) return;
+    for (const [key, hostPort, containerPort] of ADD_APP_IMAGE_HINTS) {
+      if (image.includes(key)) {
+        $("addAppPort").value = hostPort;
+        $("addAppContainerPort").value = containerPort;
+        return;
+      }
+    }
+  }
+  function updateAddAppFiles(files) {
+    addAppState.files = Array.from(files || []);
+    const label = $("addAppFileLabel");
+    if (!addAppState.files.length) label.textContent = "Choose a .zip or app files";
+    else if (addAppState.files.length === 1) label.textContent = "Selected: " + addAppState.files[0].name;
+    else label.textContent = "Selected: " + addAppState.files.length + " files";
+    if (addAppState.files.length && !$("addAppName").value.trim()) {
+      const guessed = suggestedAppName(fileRelativePath(addAppState.files[0]).split("/")[0]);
+      if (guessed) $("addAppName").value = guessed;
+    }
+    suggestImportPort();
+  }
+  async function loadAddAppImages() {
+    try {
+      const rows = await api("/api/images");
+      const list = $("addAppImageList");
+      if (!list) return;
+      list.innerHTML = "";
+      for (const img of rows || []) {
+        for (const tag of img.repoTags || []) {
+          const opt = document.createElement("option");
+          opt.value = tag;
+          list.appendChild(opt);
+        }
+      }
+    } catch (_) { /* picker is optional */ }
+  }
+  function collectAddAppImagePayload() {
+    const image = $("addAppImage").value.trim();
+    if (!image) throw new Error("Choose or type a Docker image.");
+    const name = $("addAppName").value.trim();
+    const hostPort = $("addAppPort").value.trim();
+    const containerPort = $("addAppContainerPort").value.trim();
+    const payload = { image, start: $("addAppStart").checked, restartPolicy: $("addAppRestart").value };
     if (name) payload.name = name;
-    if (commandRaw) payload.cmd = splitCommand(commandRaw);
-    const env = envRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    if (env.length) { for (const e of env) { if (!e.includes("=") || e.startsWith("=")) throw new Error("Invalid env var: " + e + " (expected KEY=VALUE)"); } payload.env = env; }
     if (hostPort || containerPort) {
-      if (!hostPort || !containerPort) throw new Error("Both host port and container port are required when mapping a port.");
-      const hp = Number(hostPort), cp = Number(containerPort);
-      if (!Number.isInteger(hp) || !Number.isInteger(cp) || hp < 1 || hp > 65535 || cp < 1 || cp > 65535) throw new Error("Ports must be numbers between 1 and 65535.");
+      if (!hostPort) throw new Error("Enter a port on this server, or clear the container port.");
+      const hp = Number(hostPort), cp = containerPort ? Number(containerPort) : hp;
+      if (!validPort(hp) || !validPort(cp)) throw new Error("Ports must be numbers between 1 and 65535.");
       payload.ports = [{ hostPort: hp, containerPort: cp, proto: "tcp" }];
+    }
+    const commandRaw = $("addAppCommand").value.trim();
+    if (commandRaw) payload.cmd = splitCommand(commandRaw);
+    const env = $("addAppEnv").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (env.length) {
+      for (const e of env) { if (!e.includes("=") || e.startsWith("=")) throw new Error("Invalid env var: " + e + " (expected KEY=VALUE)"); }
+      payload.env = env;
     }
     return payload;
   }
+  function openAddApp() {
+    const modal = $("addAppModal"), back = $("addAppBackdrop");
+    if (!modal || !back) return;
+    $("addAppForm").reset();
+    addAppState.files = [];
+    updateAddAppFiles([]);
+    $("addAppImage").value = "";
+    $("addAppHostPath").value = "";
+    $("addAppRestart").value = "unless-stopped";
+    $("addAppStart").checked = true;
+    setAddAppMode("import");
+    back.classList.remove("hidden");
+    modal.classList.remove("hidden");
+    document.body.classList.add("modal-open");
+    loadAddAppImages();
+  }
+  function closeAddApp() {
+    $("addAppBackdrop")?.classList.add("hidden");
+    $("addAppModal")?.classList.add("hidden");
+    document.body.classList.remove("modal-open");
+    setAddAppError("");
+    if ($("addAppSubmit")) { $("addAppSubmit").disabled = false; $("addAppSubmit").textContent = "Add app"; }
+  }
   async function submitAddApp(e) {
     e.preventDefault();
-    const submit = $("addAppSubmit"), pullBtn = $("addAppPullBtn"); setAddAppError(""); pullBtn.classList.add("hidden");
-    let payload; try { payload = collectAddAppPayload(); } catch (err) { setAddAppError(err.message); return; }
-    submit.disabled = true; submit.textContent = "Creating...";
+    setAddAppError("");
+    const submit = $("addAppSubmit");
+    submit.disabled = true;
+    submit.textContent = "Adding app...";
     try {
-      const data = await api("/api/containers/create", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify(payload) });
-      toast((data && data.started ? "App started: " : "App created: ") + ((data && (data.name || data.id)) || payload.image), "success");
+      let data;
+      if (addAppState.mode === "import") {
+        const fd = new FormData();
+        const hostPath = $("addAppHostPath").value.trim();
+        fd.append("source", hostPath ? "path" : "upload");
+        if (hostPath) {
+          fd.append("hostPath", hostPath);
+          if (!$("addAppName").value.trim()) {
+            const guessed = suggestedAppName(hostPath.split(/[\\/]/).filter(Boolean).pop());
+            if (guessed) $("addAppName").value = guessed;
+          }
+        } else {
+          if (!addAppState.files.length) throw new Error("Choose a .zip or app files, or enter a server folder path.");
+          fd.append("paths", JSON.stringify(addAppState.files.map(fileRelativePath)));
+          for (const f of addAppState.files) fd.append("files", f, f.name);
+        }
+        fd.append("name", $("addAppName").value.trim());
+        fd.append("runtime", $("addAppRuntime").value);
+        if ($("addAppPort").value.trim()) fd.append("port", $("addAppPort").value.trim());
+        if ($("addAppContainerPort").value.trim()) fd.append("containerPort", $("addAppContainerPort").value.trim());
+        fd.append("restartPolicy", $("addAppRestart").value);
+        fd.append("start", $("addAppStart").checked ? "true" : "false");
+        const commandRaw = $("addAppCommand").value.trim();
+        if (commandRaw) fd.append("cmd", JSON.stringify(splitCommand(commandRaw)));
+        if ($("addAppEnv").value.trim()) fd.append("env", $("addAppEnv").value);
+        data = await api("/api/apps/import", { method: "POST", body: fd });
+      } else {
+        data = await api("/api/containers/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(collectAddAppImagePayload()),
+        });
+      }
+      const label = (data && (data.name || data.id)) || "app";
+      toast((data && data.started ? "App started: " : "App created: ") + label, "success");
       closeAddApp();
       await loadContainers();
       if (data && data.id) openDrawer(String(data.id).slice(0, 12), "overview");
     } catch (err) {
-      const msg = err.message || "Create failed";
-      setAddAppError(msg);
-      if (/no such image|not found|pull access denied|manifest unknown/i.test(msg)) pullBtn.classList.remove("hidden");
+      setAddAppError(err.message || "Could not add app");
     } finally {
-      submit.disabled = false; submit.textContent = "Create app";
+      submit.disabled = false;
+      submit.textContent = "Add app";
     }
-  }
-  async function pullAddAppImage() {
-    const image = $("addAppImage").value.trim(); if (!image) { setAddAppError("Image is required before pull."); return; }
-    const pullBtn = $("addAppPullBtn"), submit = $("addAppSubmit"); pullBtn.disabled = true; submit.disabled = true; pullBtn.textContent = "Pulling..."; setAddAppError("");
-    try {
-      await api("/api/images/pull", { method: "POST", headers: { "Content-Type": "application/json", "Accept": "application/json" }, body: JSON.stringify({ image }) });
-      toast("Image pulled: " + image, "success"); pullBtn.classList.add("hidden");
-    } catch (err) { setAddAppError("Pull failed: " + (err.message || err)); }
-    finally { pullBtn.disabled = false; submit.disabled = false; pullBtn.textContent = "Pull image"; }
   }
   /* ================== END ADD-APP FEATURE ================== */
   function renderTable() {
@@ -1129,14 +1241,33 @@
     $("logClose").addEventListener("click", closeDrawer);
     $("drawerBackdrop").addEventListener("click", closeDrawer);
 
-    // add-app feature wiring
+    // add-app feature wiring (easy to reverse)
     $("addAppBtn")?.addEventListener("click", openAddApp);
     $("addAppClose")?.addEventListener("click", closeAddApp);
     $("addAppCancel")?.addEventListener("click", closeAddApp);
     $("addAppBackdrop")?.addEventListener("click", closeAddApp);
     $("addAppForm")?.addEventListener("submit", submitAddApp);
-    $("addAppType")?.addEventListener("change", (e) => applyAddAppPreset(e.target.value));
-    $("addAppPullBtn")?.addEventListener("click", pullAddAppImage);
+    document.querySelectorAll("[data-addapp-mode]").forEach((tab) => {
+      tab.addEventListener("click", () => setAddAppMode(tab.dataset.addappMode));
+    });
+    $("addAppFiles")?.addEventListener("change", (e) => updateAddAppFiles(e.target.files));
+    $("addAppRuntime")?.addEventListener("change", suggestImportPort);
+    $("addAppHostPath")?.addEventListener("input", (e) => {
+      if ($("addAppName").value.trim()) return;
+      const guessed = suggestedAppName(e.target.value.trim().split(/[\\/]/).filter(Boolean).pop());
+      if (guessed) $("addAppName").value = guessed;
+    });
+    $("addAppImage")?.addEventListener("input", suggestImagePort);
+    const dropzone = $("addAppDropzone");
+    if (dropzone) {
+      dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("drag-over"); });
+      dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("drag-over");
+        updateAddAppFiles(e.dataTransfer && e.dataTransfer.files);
+      });
+    }
     $("drawerExpandBtn").addEventListener("click", () => {
       state.drawer.fullscreen = !state.drawer.fullscreen;
       renderDrawer();

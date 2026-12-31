@@ -259,6 +259,8 @@ type CreateContainerRequest struct {
 	Ports         []PortBindingRequest `json:"ports,omitempty"`
 	RestartPolicy string               `json:"restartPolicy,omitempty"` // no|always|unless-stopped|on-failure
 	Start         bool                 `json:"start,omitempty"`
+	Binds         []string             `json:"binds,omitempty"`      // hostPath:containerPath[:ro|rw]
+	WorkingDir    string               `json:"workingDir,omitempty"` // absolute path inside container
 }
 
 type CreateContainerResponse struct {
@@ -278,14 +280,16 @@ type dockerRestartPolicy struct {
 }
 
 type dockerHostConfig struct {
+	Binds         []string                       `json:"Binds,omitempty"`
 	PortBindings  map[string][]dockerPortBinding `json:"PortBindings,omitempty"`
-	RestartPolicy dockerRestartPolicy             `json:"RestartPolicy,omitempty"`
+	RestartPolicy dockerRestartPolicy            `json:"RestartPolicy,omitempty"`
 }
 
 type dockerCreateConfig struct {
 	Image        string              `json:"Image"`
 	Cmd          []string            `json:"Cmd,omitempty"`
 	Env          []string            `json:"Env,omitempty"`
+	WorkingDir   string              `json:"WorkingDir,omitempty"`
 	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
 	HostConfig   dockerHostConfig    `json:"HostConfig,omitempty"`
 }
@@ -300,13 +304,17 @@ func (d *Docker) CreateContainer(ctx context.Context, req CreateContainerRequest
 		return nil, fmt.Errorf("image is required")
 	}
 	cfg := dockerCreateConfig{
-		Image: strings.TrimSpace(req.Image),
+		Image:      strings.TrimSpace(req.Image),
+		WorkingDir: strings.TrimSpace(req.WorkingDir),
 	}
 	if len(req.Cmd) > 0 {
 		cfg.Cmd = append([]string{}, req.Cmd...)
 	}
 	if len(req.Env) > 0 {
 		cfg.Env = append([]string{}, req.Env...)
+	}
+	if len(req.Binds) > 0 {
+		cfg.HostConfig.Binds = append([]string{}, req.Binds...)
 	}
 	if len(req.Ports) > 0 {
 		cfg.ExposedPorts = map[string]struct{}{}
@@ -407,6 +415,51 @@ func (d *Docker) PullImage(ctx context.Context, image string) error {
 	return nil
 }
 
+/* ---------- Local images (add-app picker) ---------- */
+
+type ImageRow struct {
+	ID       string   `json:"id"`
+	RepoTags []string `json:"repoTags"`
+	Size     int64    `json:"size"`
+	Created  int64    `json:"created"`
+}
+
+func (d *Docker) ListImages(ctx context.Context) ([]ImageRow, error) {
+	var raw []struct {
+		ID       string   `json:"Id"`
+		RepoTags []string `json:"RepoTags"`
+		Size     int64    `json:"Size"`
+		Created  int64    `json:"Created"`
+	}
+	if err := d.get(ctx, "/images/json", &raw); err != nil {
+		return nil, err
+	}
+	rows := make([]ImageRow, 0, len(raw))
+	for _, img := range raw {
+		var tags []string
+		for _, t := range img.RepoTags {
+			if t != "" && t != "<none>:<none>" {
+				tags = append(tags, t)
+			}
+		}
+		if len(tags) == 0 {
+			continue // skip dangling images with no usable reference
+		}
+		id := img.ID
+		if i := strings.Index(id, ":"); i >= 0 {
+			id = id[i+1:]
+		}
+		if len(id) > 12 {
+			id = id[:12]
+		}
+		rows = append(rows, ImageRow{ID: id, RepoTags: tags, Size: img.Size, Created: img.Created})
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		return strings.ToLower(rows[i].RepoTags[0]) < strings.ToLower(rows[j].RepoTags[0])
+	})
+	return rows, nil
+}
+
 func splitImageRef(image string) (string, string) {
 	tag := ""
 	name := image
@@ -423,6 +476,7 @@ func splitImageRef(image string) (string, string) {
 	}
 	return name, tag
 }
+
 /* ---------- Control ---------- */
 
 func (d *Docker) Control(ctx context.Context, id, action string, stopTimeout time.Duration) error {

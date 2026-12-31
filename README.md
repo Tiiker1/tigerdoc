@@ -12,7 +12,7 @@ architecture, and troubleshooting): **[Wiki](https://github.com/Tiiker1/tigerdoc
 
 - Single container table with search, state filters, Compose project shortcuts, and 5-second auto-refresh
 - Start / stop / restart / pause / unpause containers
-- **Add app** button to create a container (Custom, Node.js, or Python preset; set image/command/ports/env/restart and optionally pull the image)
+- **Add app** (`+`) button: import app files (`.zip`, files, or an existing server folder) with automatic Node.js / Python / static detection, or run any existing Docker image (missing images pull automatically)
 - Container drawer with Overview (state, image, command, ports, labels) and live streaming logs over WebSocket (follow, tail, timestamps, wrap, copy)
 - Dark / light theme, responsive
 
@@ -58,6 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/Tiiker1/tigerdoc/main/uninstall.sh 
 | `ALLOWED_SUBNETS` | private ranges                | Comma-separated CIDRs; overrides the LAN allowlist. |
 | `ALLOW_ALL`       | unset                         | `true` disables the source-IP guard (not recommended). |
 | `STOP_TIMEOUT`    | `10`                          | Seconds to wait on stop/restart before force-kill. |
+| `APPS_DIR`        | `/var/lib/tigerdoc/apps`      | Where imported app files are stored on the server. |
 
 Edit settings on the server with `sudo systemctl edit docker-dashboard`.
 
@@ -69,12 +70,15 @@ public IPs get `403`. **Do not port-forward the port**, and don't set
 `ALLOW_ALL=true` on a host with a public address. There is no authentication
  yet — the LAN guard is today's protection.
 
-The Docker socket is root-equivalent. The **Add app** / create endpoints can create and start containers (MVP scope: image/command/ports/env/restart only; no host mounts, privileged mode, or host networking). Keep the dashboard on a trusted LAN only.
+The Docker socket is root-equivalent. The **Add app** / import endpoints can upload files to `APPS_DIR`, bind-mount server directories into containers, and create/start containers. Sensitive host paths (`/etc`, `/root`, `/run`, Docker socket, etc.) are blocked, but there is no authentication — keep the dashboard on a trusted LAN only.
 
 ## Usage
 
 - Table lists all containers; search filters by name/image/ID/port, sidebar and toolbar filter by state, and Compose projects filter by project label.
-- Click **Add app** to create a container. Choose **Custom container**, **Node.js app**, or **Python app** preset, adjust image/command/ports/env/restart policy, then create (and optionally start). If the image is missing, use **Pull image**.
+- Click **+ (Add app)** to host an app:
+  - **Import files**: drop a `.zip` or select app files, or point to a folder already on the server. Runtime (Node.js / Python / static HTML), start command, and default port are detected automatically; dependencies in `package.json` / `requirements.txt` are installed on start.
+  - **Use an image**: pick a local image or type any registry image; a port is suggested from the image name. Missing images are pulled automatically.
+  - **Advanced options** (collapsed) let you override container port, command, env vars, restart policy, or start behavior.
 - Per-row actions appear per state: start, stop, restart, pause, unpause, and **Logs**.
 - Click a row to open the container drawer; **Logs** offers follow (live), tail size, timestamps, wrap, and copy.
 - Shortcuts: `/` focuses search, `R` refreshes, `Esc` closes the drawer or clears search.
@@ -85,8 +89,10 @@ The Docker socket is root-equivalent. The **Add app** / create endpoints can cre
 | ------ | ----------------------------- | ----------- |
 | GET    | `/api/system`                 | Engine version, host, counts |
 | GET    | `/api/containers`             | All containers |
-| POST   | `/api/containers/create`      | Create a container (JSON body; optional start) |
+| POST   | `/api/containers/create`      | Create a container (JSON body; optional start; auto-pulls missing image) |
 | POST   | `/api/images/pull`            | Pull an image (`{"image":"name:tag"}`) |
+| GET    | `/api/images`                 | Local images for the Add app picker |
+| POST   | `/api/apps/import`            | Multipart upload (.zip or files) or server folder path → bind-mounted container |
 | POST   | `/api/containers/{id}/start`  | Start |
 | POST   | `/api/containers/{id}/stop`   | Stop (graceful, `STOP_TIMEOUT`) |
 | POST   | `/api/containers/{id}/restart`| Restart |
@@ -104,8 +110,9 @@ go test ./...   # unit + integration tests (mock daemon)
 
 Layout: `main.go` entrypoint · `config.go` config + subnet guard ·
 `docker.go` Docker Engine API client · `server.go` routes/middleware ·
-`websocket.go` log streaming · `static/` embedded UI · `install.sh`,
-`update.sh`, `uninstall.sh` scripts · `deploy/docker-dashboard.service` unit.
+`apps.go` Add app file import & runtime detection · `websocket.go` log streaming ·
+`static/` embedded UI · `install.sh`, `update.sh`, `uninstall.sh` scripts ·
+`deploy/docker-dashboard.service` unit.
 
 ## Releases (maintainers, optional)
 

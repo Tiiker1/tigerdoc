@@ -521,6 +521,20 @@ tr:hover .id-copy .icon, .id-copy:focus-visible .icon, .id-copy:hover .icon { op
 .textarea { resize: vertical; min-height: 72px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .field-check { justify-content:flex-end; }
 .field-check .toggle-chip { margin-top: 2px; width: fit-content; }
+.add-app-tabs { display:flex; gap:6px; padding: 16px 22px 0; border-bottom: 1px solid var(--border); }
+.add-app-tab { background: transparent; color: var(--muted); border: 0; border-bottom: 2px solid transparent; padding: 10px 16px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.add-app-tab:hover { color: var(--text); }
+.add-app-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+.dropzone { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; text-align:center; padding: 24px 16px; border: 1.5px dashed var(--border); border-radius: 14px; background: var(--bg-soft); cursor: pointer; transition: border-color .15s, background .15s; }
+.dropzone:hover, .dropzone.drag-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg-soft)); }
+.dropzone .icon { width: 24px; height: 24px; color: var(--accent); }
+.dropzone strong { font-size: 14px; font-weight: 600; }
+.dropzone span { font-size: 12px; color: var(--muted); }
+.add-app-divider { display:flex; align-items:center; gap:10px; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.add-app-divider::before, .add-app-divider::after { content:""; height:1px; flex:1; background: var(--border); }
+.add-app-advanced { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-soft); }
+.add-app-advanced summary { cursor: pointer; padding: 10px 12px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.add-app-advanced-body { display:flex; flex-direction:column; gap: 12px; padding: 0 12px 12px; }
 .modal-note { font-size: 12px; color: var(--muted); background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; line-height: 1.5; }
 .modal-error { font-size: 12px; color: #ffb4a8; background: rgba(176,59,42,.12); border: 1px solid rgba(176,59,42,.35); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; }
 .modal-actions { display:flex; justify-content:flex-end; gap:10px; padding-top: 4px; flex-wrap: wrap; }

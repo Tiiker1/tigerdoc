@@ -33,6 +33,10 @@ type Config struct {
 
 	// ListTimeout bounds each /api/containers polling request.
 	ListTimeout time.Duration
+
+	// AppsDir is where imported app files are stored on the host.
+	// Override with APPS_DIR (must be writable by the dashboard service).
+	AppsDir string
 }
 
 var defaultSubnets = []string{
@@ -52,6 +56,7 @@ func loadConfig() (*Config, error) {
 		DockerHost:  os.Getenv("DOCKER_HOST"),
 		StopTimeout: 10 * time.Second,
 		ListTimeout: 10 * time.Second,
+		AppsDir:     envOr("APPS_DIR", "/var/lib/tigerdoc/apps"),
 	}
 
 	if v := os.Getenv("ALLOW_ALL"); strings.EqualFold(v, "true") || v == "1" {

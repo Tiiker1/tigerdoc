@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -45,9 +46,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/system", s.handleSystem)
 	mux.HandleFunc("GET /api/build", s.handleBuild)
 	mux.HandleFunc("GET /api/containers", s.handleListContainers)
-	// add-app feature (create container + pull image). Keep handler names explicit for easy reversal.
+	// add-app feature (import files, create container, pick local images, pull).
+	// Keep handler names explicit for easy reversal.
 	mux.HandleFunc("POST /api/containers/create", s.handleCreateContainer)
 	mux.HandleFunc("POST /api/images/pull", s.handlePullImage)
+	mux.HandleFunc("GET /api/images", s.handleListImages)
+	mux.HandleFunc("POST /api/apps/import", s.handleImportApp)
 
 	actions := []string{"start", "stop", "restart", "pause", "unpause"}
 	for _, action := range actions {
@@ -129,9 +133,11 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
-	defer cancel()
-	res, err := s.docker.CreateContainer(ctx, req)
+	res, err := s.createContainer(r, req)
+	writeCreateResult(w, res, err)
+}
+
+func writeCreateResult(w http.ResponseWriter, res *CreateContainerResponse, err error) {
 	if err != nil {
 		// If container was created but start failed, surface as conflict with details.
 		if res != nil && res.ID != "" {
@@ -151,6 +157,36 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusAccepted
 	}
 	writeJSON(w, status, res)
+}
+
+// createContainer creates (and optionally starts) a container, auto-pulling the
+// image first when Docker reports it is missing locally. Used by both the simple
+// "Use an image" and "Import files" add-app flows.
+func (s *Server) createContainer(r *http.Request, req CreateContainerRequest) (*CreateContainerResponse, error) {
+	// One bounded context covers create + auto-pull + retry, so a slow pull
+	// cannot leave the retry with an already-expired timeout.
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
+	defer cancel()
+	res, err := s.docker.CreateContainer(ctx, req)
+	if err != nil && isImageMissingError(err) {
+		// add-app UX: auto-pull missing image then retry once.
+		if pullErr := s.docker.PullImage(ctx, req.Image); pullErr != nil {
+			return nil, fmt.Errorf("image %q not found locally and auto-pull failed: %w", req.Image, pullErr)
+		}
+		res, err = s.docker.CreateContainer(ctx, req)
+	}
+	return res, err
+}
+
+func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
+	defer cancel()
+	rows, err := s.docker.ListImages(ctx)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
 }
 
 func (s *Server) handlePullImage(w http.ResponseWriter, r *http.Request) {
@@ -181,6 +217,13 @@ func (s *Server) handlePullImage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "pulled", "image": image})
 }
 
+func isImageMissingError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such image") || strings.Contains(msg, "manifest unknown") || strings.Contains(msg, "pull access denied") || strings.Contains(msg, "repository does not exist") || (strings.Contains(msg, "not found") && strings.Contains(msg, "image"))
+}
 func normalizeCreateContainerRequest(in CreateContainerRequest) (CreateContainerRequest, error) {
 	out := in
 	out.Name = strings.TrimSpace(in.Name)
@@ -273,8 +316,88 @@ func normalizeCreateContainerRequest(in CreateContainerRequest) (CreateContainer
 		cleanPorts = append(cleanPorts, PortBindingRequest{HostIP: ip, HostPort: p.HostPort, ContainerPort: p.ContainerPort, Proto: proto})
 	}
 	out.Ports = cleanPorts
+
+	// Bind mounts are allowed only for explicit host:container[:ro|rw] specs
+	// pointing at a safe absolute host directory (used by Add app file import).
+	if len(out.Binds) > 10 {
+		return out, fmt.Errorf("too many bind mounts")
+	}
+	cleanBinds := make([]string, 0, len(out.Binds))
+	for _, b := range out.Binds {
+		host, target, mode, err := splitBindSpec(b)
+		if err != nil {
+			return out, err
+		}
+		if !filepath.IsAbs(host) || !strings.HasPrefix(target, "/") {
+			return out, fmt.Errorf("bind mount paths must be absolute")
+		}
+		if err := checkHostImportPath(host); err != nil {
+			return out, err
+		}
+		clean := host + ":" + target
+		if mode != "" {
+			clean += ":" + mode
+		}
+		cleanBinds = append(cleanBinds, clean)
+	}
+	out.Binds = cleanBinds
+
+	if wd := strings.TrimSpace(out.WorkingDir); wd != "" {
+		if !strings.HasPrefix(wd, "/") || strings.Contains(wd, "..") || strings.ContainsRune(wd, '\x00') {
+			return out, fmt.Errorf("invalid workingDir %q", wd)
+		}
+		out.WorkingDir = wd
+	}
 	return out, nil
 }
+
+// splitBindSpec parses hostPath:containerPath[:ro|rw]. It tolerates a Windows
+// drive letter in host paths so local tests work on Windows too.
+func splitBindSpec(b string) (host, target, mode string, err error) {
+	rest := b
+	if i := strings.LastIndex(rest, ":"); i >= 0 {
+		suffix := rest[i+1:]
+		if suffix == "ro" || suffix == "rw" {
+			mode = suffix
+			rest = rest[:i]
+		}
+	}
+	start := 0
+	if len(rest) > 2 && rest[1] == ':' {
+		start = 2 // skip Windows drive letter, e.g. C:\...
+	}
+	i := strings.Index(rest[start:], ":")
+	if i < 0 {
+		return "", "", "", fmt.Errorf("invalid bind mount %q (expected hostPath:containerPath[:ro|rw])", b)
+	}
+	sep := start + i
+	return rest[:sep], rest[sep+1:], mode, nil
+}
+
+// checkHostImportPath blocks sensitive host paths from being mounted into
+// containers created through the dashboard.
+func checkHostImportPath(host string) error {
+	clean := filepath.Clean(host)
+	if strings.Contains(clean, "..") || strings.ContainsRune(clean, '\x00') {
+		return fmt.Errorf("invalid host path %q", host)
+	}
+	blocked := map[string]bool{
+		"/": true, "/etc": true, "/proc": true, "/sys": true, "/dev": true,
+		"/boot": true, "/usr": true, "/bin": true, "/sbin": true, "/lib": true,
+		"/lib64": true, "/root": true, "/run": true, "/var/run": true,
+		"/var/run/docker.sock": true, "/run/docker.sock": true,
+	}
+	if blocked[clean] {
+		return fmt.Errorf("host path %q is not allowed", host)
+	}
+	for prefix := range blocked {
+		if prefix != "/" && strings.HasPrefix(clean, prefix+"/") {
+			return fmt.Errorf("host path %q is not allowed", host)
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
 	defer cancel()

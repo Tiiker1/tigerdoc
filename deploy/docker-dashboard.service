@@ -1,6 +1,6 @@
 [Unit]
 Description=Docker Dashboard (LAN-only)
-Documentation=https://github.com/your-org/docker-dashboard
+Documentation=https://github.com/Tiiker1/tigerdoc/wiki
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
@@ -9,6 +9,7 @@ Requires=docker.service
 Type=simple
 ExecStart=/usr/local/bin/docker-dashboard
 Environment=DASHBOARD_ADDR=:8080
+Environment=APPS_DIR=/var/lib/tigerdoc/apps
 # Optional: narrow access to a single subnet / change stop grace period
 #Environment=ALLOWED_SUBNETS=192.168.1.0/24
 #Environment=STOP_TIMEOUT=10

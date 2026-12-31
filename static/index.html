@@ -45,6 +45,7 @@
     <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></symbol>
   </svg>
 
   <div class="app-shell" id="appShell">
@@ -265,45 +266,74 @@
         <div>
           <div class="eyebrow"><span class="eyebrow-dot"></span>ADD APP</div>
           <h2 id="addAppTitle">Add app</h2>
-          <p class="modal-sub">Create a container from an image. Presets for Node.js and Python are included.</p>
+          <p class="modal-sub">Import your app files or run an existing Docker image — no commands needed.</p>
         </div>
         <button class="icon-btn" id="addAppClose" type="button" aria-label="Close add app dialog"><svg class="icon"><use href="#i-x"/></svg></button>
       </div>
+      <div class="add-app-tabs" role="tablist" aria-label="How to add an app">
+        <button class="add-app-tab active" type="button" role="tab" aria-selected="true" data-addapp-mode="import">Import files</button>
+        <button class="add-app-tab" type="button" role="tab" aria-selected="false" data-addapp-mode="image">Use an image</button>
+      </div>
       <form id="addAppForm" class="modal-body" novalidate>
-        <label class="field"><span>App type</span>
-          <select id="addAppType" class="sel input">
-            <option value="custom">Custom container</option>
-            <option value="nodejs">Node.js app</option>
-            <option value="python">Python app</option>
-          </select>
-        </label>
-        <div class="field-grid">
-          <label class="field"><span>Image *</span><input id="addAppImage" class="input" type="text" placeholder="e.g. nginx:alpine" required></label>
-          <label class="field"><span>Container name</span><input id="addAppName" class="input" type="text" placeholder="optional"></label>
-        </div>
-        <label class="field"><span>Command (optional)</span><input id="addAppCommand" class="input" type="text" placeholder="e.g. node server.js / python -m http.server 8000"></label>
-        <div class="field-grid">
-          <label class="field"><span>Host port</span><input id="addAppHostPort" class="input" type="number" min="1" max="65535" placeholder="e.g. 8080"></label>
-          <label class="field"><span>Container port</span><input id="addAppContainerPort" class="input" type="number" min="1" max="65535" placeholder="e.g. 80"></label>
-        </div>
-        <div class="field-grid">
-          <label class="field"><span>Restart policy</span>
-            <select id="addAppRestart" class="sel input">
-              <option value="no">No</option>
-              <option value="unless-stopped">Unless stopped</option>
-              <option value="always">Always</option>
-              <option value="on-failure">On failure</option>
+        <div id="addAppImportPanel">
+          <label class="dropzone" id="addAppDropzone" for="addAppFiles">
+            <svg class="icon"><use href="#i-upload"/></svg>
+            <strong id="addAppFileLabel">Choose a .zip or app files</strong>
+            <span>or drag &amp; drop here · Node.js, Python and static sites detected automatically</span>
+            <input id="addAppFiles" type="file" multiple hidden>
+          </label>
+          <div class="add-app-divider"><span>or use a folder already on the server</span></div>
+          <label class="field"><span>Server folder path</span>
+            <input id="addAppHostPath" class="input" type="text" placeholder="/var/lib/tigerdoc/apps/my-app">
+          </label>
+          <label class="field"><span>Runtime</span>
+            <select id="addAppRuntime" class="sel input">
+              <option value="auto">Auto-detect (recommended)</option>
+              <option value="nodejs">Node.js</option>
+              <option value="python">Python</option>
+              <option value="static">Static website</option>
             </select>
           </label>
-          <label class="field field-check"><span>Start after create</span><label class="toggle-chip"><input type="checkbox" id="addAppStart" checked><span>Start container</span></label></label>
         </div>
-        <label class="field"><span>Environment variables (one per line, KEY=VALUE)</span><textarea id="addAppEnv" class="input textarea" rows="3" placeholder="NODE_ENV=production"></textarea></label>
-        <div class="modal-note" id="addAppNote">Uses an existing local/registry image and command. Host source-folder mounts/build-from-source are not included in this MVP.</div>
+
+        <div id="addAppImagePanel" class="hidden">
+          <label class="field"><span>Docker image *</span>
+            <input id="addAppImage" class="input" type="text" list="addAppImageList" placeholder="nginx:alpine" autocomplete="off">
+            <datalist id="addAppImageList"></datalist>
+          </label>
+          <div class="modal-note">Local images are suggested automatically. Any registry image will be pulled when needed.</div>
+        </div>
+
+        <div class="field-grid">
+          <label class="field"><span>App name *</span><input id="addAppName" class="input" type="text" placeholder="my-app"></label>
+          <label class="field"><span>Port on this server</span><input id="addAppPort" class="input" type="number" min="1" max="65535" placeholder="auto"></label>
+        </div>
+
+        <details class="add-app-advanced">
+          <summary>Advanced options</summary>
+          <div class="add-app-advanced-body">
+            <div class="field-grid">
+              <label class="field"><span>Container port</span><input id="addAppContainerPort" class="input" type="number" min="1" max="65535" placeholder="auto"></label>
+              <label class="field"><span>Restart policy</span>
+                <select id="addAppRestart" class="sel input">
+                  <option value="unless-stopped" selected>Unless stopped</option>
+                  <option value="no">No</option>
+                  <option value="always">Always</option>
+                  <option value="on-failure">On failure</option>
+                </select>
+              </label>
+            </div>
+            <label class="field"><span>Command override (optional)</span><input id="addAppCommand" class="input" type="text" placeholder="Leave blank to auto-detect"></label>
+            <label class="field"><span>Environment variables (one per line, KEY=VALUE)</span><textarea id="addAppEnv" class="input textarea" rows="3" placeholder="NODE_ENV=production"></textarea></label>
+            <label class="toggle-chip"><input type="checkbox" id="addAppStart" checked><span>Start app immediately</span></label>
+          </div>
+        </details>
+
+        <div class="modal-note" id="addAppNote">Imported files stay on the server and are mounted into the container, so you can edit them anytime.</div>
         <div class="modal-error hidden" id="addAppError" role="alert"></div>
         <div class="modal-actions">
           <button type="button" class="btn" id="addAppCancel">Cancel</button>
-          <button type="button" class="btn hidden" id="addAppPullBtn">Pull image</button>
-          <button type="submit" class="btn btn-accent" id="addAppSubmit">Create app</button>
+          <button type="submit" class="btn btn-accent" id="addAppSubmit">Add app</button>
         </div>
       </form>
     </div>
