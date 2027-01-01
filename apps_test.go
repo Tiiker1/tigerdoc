@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -25,10 +26,11 @@ type createMockDaemon struct {
 	createBodies []map[string]any
 	missingImage string
 	pulled       map[string]bool
+	inspect      map[string]map[string]any
 }
 
 func newCreateMockDaemon(t *testing.T) *createMockDaemon {
-	m := &createMockDaemon{pulled: map[string]bool{}}
+	m := &createMockDaemon{pulled: map[string]bool{}, inspect: map[string]map[string]any{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/_ping", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })
 	mux.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +76,18 @@ func newCreateMockDaemon(t *testing.T) *createMockDaemon {
 		_ = json.NewEncoder(w).Encode(map[string]any{"Id": "new1234567890abcd", "Warnings": []string{}})
 	})
 	mux.HandleFunc("/containers/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/json") {
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/containers/"), "/json")
+			m.mu.Lock()
+			insp := m.inspect[id]
+			m.mu.Unlock()
+			if insp == nil {
+				http.Error(w, "no such container", http.StatusNotFound)
+				return
+			}
+			writeJSON(w, http.StatusOK, insp)
+			return
+		}
 		m.mu.Lock()
 		m.actions = append(m.actions, r.Method+" "+r.URL.Path)
 		m.mu.Unlock()
@@ -300,5 +314,221 @@ func TestImportAppRejectsUnsafePaths(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusBadRequest {
 		t.Fatalf("zip traversal: want 400 got %d", res.StatusCode)
+	}
+}
+
+func managedInspect(id, name, appDir, runtime string) map[string]any {
+	return map[string]any{
+		"Id":   id,
+		"Name": "/" + name,
+		"Config": map[string]any{
+			"Image": "node:20-alpine",
+			"Cmd":   []string{"sh", "-c", "exec npm start"},
+			"Env":   []string{"PATH=/usr/local/bin:/usr/bin", "PORT=3000", "FOO=bar"},
+			"Labels": map[string]string{
+				"tigerdoc.managed": "1",
+				"tigerdoc.runtime": runtime,
+				"tigerdoc.appdir":  appDir,
+			},
+			"WorkingDir": "/app",
+		},
+		"HostConfig": map[string]any{
+			"Binds": []string{appDir + ":/app"},
+			"PortBindings": map[string]any{
+				"3000/tcp": []map[string]any{{"HostIp": "0.0.0.0", "HostPort": "3100"}},
+			},
+			"RestartPolicy": map[string]string{"Name": "unless-stopped"},
+		},
+		"State": map[string]any{"Running": true},
+	}
+}
+
+func postJSON(t *testing.T, url string, body any) *http.Response {
+	t.Helper()
+	b, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.Post(url, "application/json", bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestDeleteAppRemovesContainerAndFiles(t *testing.T) {
+	daemon := newCreateMockDaemon(t)
+	appsDir := t.TempDir()
+	appDir := filepath.Join(appsDir, "demo")
+	if err := os.MkdirAll(appDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "app.js"), []byte("ok"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	daemon.inspect["abc123"] = managedInspect("abc123", "demo", appDir, "nodejs")
+	ts := startMockDashboard(t, daemon, appsDir)
+
+	res := postJSON(t, ts.URL+"/api/apps/delete", map[string]any{"id": "abc123", "deleteFiles": true})
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(res.Body)
+		t.Fatalf("want 200, got %d: %s", res.StatusCode, raw)
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["filesDeleted"] != true || resp["appDir"] != appDir {
+		t.Fatalf("unexpected delete response: %v", resp)
+	}
+	if _, err := os.Stat(appDir); !os.IsNotExist(err) {
+		t.Fatalf("expected app files removed, stat err = %v", err)
+	}
+	joined := strings.Join(daemon.actions, "|")
+	if !strings.Contains(joined, "POST /containers/abc123/stop") || !strings.Contains(joined, "DELETE /containers/abc123") {
+		t.Fatalf("missing stop/remove actions: %v", daemon.actions)
+	}
+}
+
+func TestDeleteAppKeepsFilesOutsideAppsDir(t *testing.T) {
+	daemon := newCreateMockDaemon(t)
+	appsDir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	daemon.inspect["abc123"] = managedInspect("abc123", "demo", outside, "nodejs")
+	ts := startMockDashboard(t, daemon, appsDir)
+
+	res := postJSON(t, ts.URL+"/api/apps/delete", map[string]any{"id": "abc123", "deleteFiles": true})
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(res.Body)
+		t.Fatalf("want 200, got %d: %s", res.StatusCode, raw)
+	}
+	var resp map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp["filesDeleted"] != false {
+		t.Fatalf("expected files kept, got %v", resp)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep.txt")); err != nil {
+		t.Fatalf("outside file should be kept: %v", err)
+	}
+	// APPS_DIR itself must never be deleted either.
+	daemon.inspect["def456"] = managedInspect("def456", "all", appsDir, "nodejs")
+	res2 := postJSON(t, ts.URL+"/api/apps/delete", map[string]any{"id": "def456", "deleteFiles": true})
+	defer res2.Body.Close()
+	if res2.StatusCode != http.StatusOK {
+		t.Fatalf("want 200, got %d", res2.StatusCode)
+	}
+	if _, err := os.Stat(appsDir); err != nil {
+		t.Fatalf("APPS_DIR must not be removed: %v", err)
+	}
+}
+
+func TestGetAndUpdateAppRuntime(t *testing.T) {
+	daemon := newCreateMockDaemon(t)
+	appsDir := t.TempDir()
+	appDir := filepath.Join(appsDir, "demo")
+	daemon.inspect["abc123"] = managedInspect("abc123", "demo", appDir, "nodejs")
+	ts := startMockDashboard(t, daemon, appsDir)
+
+	res, err := http.Get(ts.URL + "/api/apps/abc123/runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(res.Body)
+		t.Fatalf("want 200, got %d: %s", res.StatusCode, raw)
+	}
+	var info AppRuntimeInfo
+	if err := json.NewDecoder(res.Body).Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	if !info.Managed || !info.CanManage || info.Runtime != "nodejs" || info.Image != "node:20-alpine" {
+		t.Fatalf("unexpected runtime info: %+v", info)
+	}
+	if len(info.Versions) == 0 || info.Versions[0] != "node:20-alpine" {
+		t.Fatalf("missing version suggestions: %+v", info.Versions)
+	}
+	joinedEnv := strings.Join(info.Env, "|")
+	if strings.Contains(joinedEnv, "PATH=") || !strings.Contains(joinedEnv, "FOO=bar") {
+		t.Fatalf("unexpected env: %v", info.Env)
+	}
+
+	res2 := postJSON(t, ts.URL+"/api/apps/abc123/runtime", map[string]any{
+		"image":     "node:22-alpine",
+		"env":       []string{"PORT=3000", "FOO=baz"},
+		"reinstall": true,
+	})
+	defer res2.Body.Close()
+	if res2.StatusCode != http.StatusAccepted {
+		raw, _ := io.ReadAll(res2.Body)
+		t.Fatalf("want 202, got %d: %s", res2.StatusCode, raw)
+	}
+	if len(daemon.createBodies) == 0 {
+		t.Fatal("expected container recreation")
+	}
+	body := daemon.createBodies[len(daemon.createBodies)-1]
+	if body["Image"] != "node:22-alpine" {
+		t.Fatalf("unexpected image: %v", body["Image"])
+	}
+	cmd, _ := body["Cmd"].([]any)
+	if len(cmd) < 2 || !strings.Contains(fmt.Sprint(cmd), "npm install --omit=dev") {
+		t.Fatalf("expected dependency install in cmd: %v", cmd)
+	}
+	env := fmt.Sprint(body["Env"])
+	if !strings.Contains(env, "FOO=baz") || !strings.Contains(env, "PORT=3000") {
+		t.Fatalf("unexpected env: %v", body["Env"])
+	}
+	hostCfg, _ := body["HostConfig"].(map[string]any)
+	binds, _ := hostCfg["Binds"].([]any)
+	if len(binds) != 1 || binds[0] != appDir+":/app" {
+		t.Fatalf("unexpected binds: %v", binds)
+	}
+	portBindings, _ := hostCfg["PortBindings"].(map[string]any)
+	if fmt.Sprint(portBindings["3000/tcp"]) != fmt.Sprint([]any{map[string]any{"HostIp": "0.0.0.0", "HostPort": "3100"}}) {
+		t.Fatalf("unexpected port bindings: %v", portBindings)
+	}
+	labels, _ := body["Labels"].(map[string]any)
+	if labels["tigerdoc.managed"] != "1" {
+		t.Fatalf("labels lost on recreate: %v", labels)
+	}
+	joined := strings.Join(daemon.actions, "|")
+	if !strings.Contains(joined, "POST /containers/abc123/stop") || !strings.Contains(joined, "DELETE /containers/abc123") || !strings.Contains(joined, "POST /containers/new1234567890abcd/start") {
+		t.Fatalf("missing recreate actions: %v", daemon.actions)
+	}
+}
+
+func TestRuntimeUpdateRejectsUnmanagedAndDeduplicatesInstall(t *testing.T) {
+	daemon := newCreateMockDaemon(t)
+	appsDir := t.TempDir()
+	daemon.inspect["plain"] = managedInspect("plain", "nginx", appsDir, "")
+	daemon.inspect["unmanaged"] = managedInspect("unmanaged", "custom", appsDir, "nodejs")
+	daemon.inspect["unmanaged"]["Config"].(map[string]any)["Labels"] = map[string]string{}
+	ts := startMockDashboard(t, daemon, appsDir)
+
+	for _, id := range []string{"plain", "unmanaged"} {
+		res := postJSON(t, ts.URL+"/api/apps/"+id+"/runtime", map[string]any{"image": "node:24-alpine"})
+		res.Body.Close()
+		if res.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: want 400, got %d", id, res.StatusCode)
+		}
+	}
+	if len(daemon.createBodies) != 0 {
+		t.Fatalf("unexpected recreation: %d", len(daemon.createBodies))
+	}
+
+	cmd := withDependencyInstall("nodejs", []string{"sh", "-c", dependencyInstallSnippet("nodejs") + "; exec npm start"})
+	if len(cmd) != 3 || strings.Count(cmd[2], "npm install --omit=dev") != 1 || !strings.Contains(cmd[2], "exec npm start") {
+		t.Fatalf("expected single install prefix, got %v", cmd)
+	}
+	cmd = withDependencyInstall("python", []string{"python", "app.py"})
+	if len(cmd) != 3 || !strings.Contains(cmd[2], "pip install --no-cache-dir -r requirements.txt") || !strings.Contains(cmd[2], "exec 'python' 'app.py'") {
+		t.Fatalf("expected wrapped python command, got %v", cmd)
 	}
 }

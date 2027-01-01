@@ -52,6 +52,9 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/images/pull", s.handlePullImage)
 	mux.HandleFunc("GET /api/images", s.handleListImages)
 	mux.HandleFunc("POST /api/apps/import", s.handleImportApp)
+	mux.HandleFunc("POST /api/apps/delete", s.handleDeleteApp)
+	mux.HandleFunc("GET /api/apps/{id}/runtime", s.handleGetAppRuntime)
+	mux.HandleFunc("POST /api/apps/{id}/runtime", s.handleUpdateAppRuntime)
 
 	actions := []string{"start", "stop", "restart", "pause", "unpause"}
 	for _, action := range actions {

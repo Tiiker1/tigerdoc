@@ -291,7 +291,9 @@ func TestStaticUI(t *testing.T) {
 
 	for _, tc := range []struct{ path, want string }{
 		{"/", "Docker Dashboard"},
+		{"/", "addAppSummary"},
 		{"/app.js", "loadContainers"},
+		{"/app.js", "confirmDeleteApp"},
 		{"/style.css", "--accent"},
 	} {
 		res, err := http.Get(ts.URL + tc.path)

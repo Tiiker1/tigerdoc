@@ -506,6 +506,12 @@ tr:hover .id-copy .icon, .id-copy:focus-visible .icon, .id-copy:hover .icon { op
 /* add-app feature styles (easy to reverse): remove this block */
 .btn-accent { background: var(--accent); color: #1a1005; border-color: transparent; font-weight: 700; }
 .btn-accent:hover { filter: brightness(1.06); }
+.btn-danger { background: rgba(176,59,42,.16); color: #ffb4a8; border-color: rgba(176,59,42,.5); font-weight: 700; }
+.btn-danger:hover:not(:disabled) { background: rgba(176,59,42,.28); border-color: rgba(176,59,42,.75); }
+.add-app-btn { background: var(--accent); color: #1a1005; border-color: transparent; }
+.add-app-btn:hover:not(:disabled) { background: var(--accent); color: #1a1005; border-color: transparent; filter: brightness(1.08); }
+.drawer-controls .btn-danger { margin-left: auto; }
+.drawer-controls .btn-danger + .drawer-state-note { margin-left: 0; }
 .modal-backdrop { position: fixed; inset: 0; background: rgba(8,10,14,.55); z-index: 60; }
 .modal { position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center; padding: 20px; overflow: auto; }
 .modal-card { width: min(760px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow); }
@@ -539,10 +545,58 @@ tr:hover .id-copy .icon, .id-copy:focus-visible .icon, .id-copy:hover .icon { op
 .modal-error { font-size: 12px; color: #ffb4a8; background: rgba(176,59,42,.12); border: 1px solid rgba(176,59,42,.35); border-radius: 10px; padding: 10px 12px; white-space: pre-wrap; }
 .modal-actions { display:flex; justify-content:flex-end; gap:10px; padding-top: 4px; flex-wrap: wrap; }
 body.modal-open { overflow: hidden; }
+
+/* guided Add app setup */
+.setup-steps { display:grid; grid-template-columns: repeat(3, 1fr); gap:8px; padding: 16px 22px 0; }
+.setup-step { display:flex; align-items:center; gap:8px; padding: 9px 10px; border:1px solid var(--border); border-radius: 9px; background: var(--bg-soft); color: var(--muted); font-size: 12px; font-weight: 600; }
+.setup-step .step-num { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; border-radius:50%; background: var(--bg-3); border:1px solid var(--border); font-size: 11px; flex: none; }
+.setup-step.active { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--bg-soft)); }
+.setup-step.active .step-num { background: var(--accent); color: #1a1005; border-color: transparent; }
+.setup-step.done .step-num { background: var(--green-soft, rgba(45,160,90,.18)); color: var(--green, #4ade80); border-color: transparent; }
+.setup-section { display:flex; flex-direction:column; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.setup-section:last-of-type { border-bottom: 0; padding-bottom: 0; }
+.setup-section-head { display:flex; align-items:center; gap:10px; }
+.setup-section-head strong { display:block; font-size: 13.5px; }
+.setup-section-head small { display:block; color: var(--muted); font-size: 11.5px; }
+.setup-badge { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:7px; background: var(--accent-soft); color: var(--accent-fg); font-size: 12px; font-weight: 700; flex: none; }
+.field-hint { color: var(--muted); font-size: 11px; line-height: 1.4; }
+.add-app-choices { display:grid; grid-template-columns: 1fr 1fr; gap:10px; }
+.choice-card { display:flex; flex-direction:column; align-items:flex-start; gap:6px; text-align:left; padding: 14px; border:1px solid var(--border); border-radius: 12px; background: var(--bg-soft); color: var(--text); font: inherit; cursor: pointer; transition: border-color .15s, background .15s; }
+.choice-card:hover { border-color: var(--border-strong); }
+.choice-card.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--bg-soft)); }
+.choice-card .icon { width: 20px; height: 20px; color: var(--accent); }
+.choice-card strong { font-size: 13.5px; }
+.choice-card span { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+.image-chips { display:flex; flex-wrap:wrap; gap:6px; }
+.image-chip { padding: 5px 9px; border-radius: 7px; border:1px solid var(--border); background: var(--bg-soft); color: var(--text); font: inherit; font-size: 11.5px; font-family: var(--mono); cursor: pointer; }
+.image-chip:hover { border-color: var(--accent); color: var(--accent-fg); }
+.setup-summary { display:flex; flex-direction:column; gap:7px; padding: 12px 14px; border:1px solid var(--border); border-radius: 11px; background: var(--bg-2); }
+.summary-row { display:flex; justify-content:space-between; gap: 12px; font-size: 12px; }
+.summary-row .summary-key { color: var(--muted); flex: none; }
+.summary-row .summary-val { color: var(--text); font-weight: 600; text-align:right; overflow-wrap:anywhere; }
+
+/* delete confirmation & runtime controls */
+#deleteAppBackdrop { z-index: 100; }
+#deleteAppModal { z-index: 110; }
+.modal-card-sm { width: min(520px, 100%); }
+.danger-eyebrow { color: #ffb4a8; }
+.danger-eyebrow .eyebrow-dot { background: #ef6b55; }
+.delete-target { display:flex; align-items:center; gap:10px; padding: 12px 14px; border:1px solid rgba(176,59,42,.35); border-radius: 10px; background: rgba(176,59,42,.08); font-size: 13px; }
+.delete-target .icon { width: 20px; height: 20px; color: #ffb4a8; flex: none; }
+.delete-target strong { overflow-wrap:anywhere; }
+.runtime-content { display:flex; flex-direction:column; gap: 14px; padding: 20px 24px 24px; }
+.runtime-head { display:flex; justify-content:space-between; align-items:flex-start; gap: 12px; }
+.runtime-head h3 { margin: 6px 0 4px; font-size: 20px; letter-spacing: -.01em; }
+.runtime-content code { color: var(--accent-fg); }
 @media (max-width: 720px) {
   .modal { padding: 10px; align-items: flex-end; }
   .modal-card { border-radius: 16px 16px 0 0; }
   .field-grid { grid-template-columns: 1fr; }
+  .add-app-choices { grid-template-columns: 1fr; }
+  .setup-steps { gap:4px; padding: 12px 14px 0; }
+  .setup-step { font-size: 11px; padding: 7px 6px; }
   .modal-head h2 { font-size: 24px; }
+  .modal-body { padding: 14px; }
+  .runtime-content { padding: 16px; }
 }
 /* end add-app feature styles */

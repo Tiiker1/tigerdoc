@@ -332,18 +332,30 @@
 
 
   /* ==================== ADD-APP FEATURE (easy to reverse) ====================
-     Two simple flows: import files (zip / files / server folder) or use an
-     existing Docker image. To remove: delete this block + add-app markup in
-     index.html + add-app CSS in style.css + apps.go + add-app handlers in
-     server.go/docker.go + the add-app wiring lines in bind(). */
+     Guided 3-step setup: import files (zip / files / server folder) or use an
+     existing Docker image. To remove: delete this block + add-app/delete/runtime
+     markup in index.html + add-app CSS in style.css + apps.go + add-app handlers
+     in server.go/docker.go + the add-app wiring lines in bind(). */
   const ADD_APP_DEFAULTS = { nodejs: 3000, python: 8000, static: 8080 };
+  const ADD_APP_RUNTIME_LABELS = {
+    auto: "Auto-detect (recommended)",
+    nodejs: "Node.js · node:20-alpine",
+    python: "Python · python:3.12-alpine",
+    static: "Static website · nginx:alpine",
+  };
+  const ADD_APP_RUNTIME_HINTS = {
+    auto: "Detected from your files; dependencies install automatically on start.",
+    nodejs: "Uses node:20-alpine. package.json dependencies install on start; server.js / app.js / npm start detected automatically.",
+    python: "Uses python:3.12-alpine. requirements.txt installs on start; app.py / main.py detected automatically.",
+    static: "Uses nginx:alpine and serves your HTML files read-only.",
+  };
   const ADD_APP_IMAGE_HINTS = [
     ["nginx", 8080, 80], ["caddy", 8080, 80], ["apache", 8080, 80], ["httpd", 8080, 80],
     ["traefik", 8080, 80], ["node", 3000, 3000], ["python", 8000, 8000],
     ["postgres", 5432, 5432], ["mysql", 3306, 3306], ["mariadb", 3306, 3306],
     ["redis", 6379, 6379], ["grafana", 3000, 3000], ["portainer", 9000, 9000],
   ];
-  const addAppState = { mode: "import", files: [] };
+  const addAppState = { mode: "import", files: [], localImages: [], autoPort: true };
 
   function validPort(n) { return Number.isInteger(n) && n >= 1 && n <= 65535; }
   function fileRelativePath(f) { return f.webkitRelativePath || f.name; }
@@ -370,31 +382,40 @@
   }
   function setAddAppMode(mode) {
     addAppState.mode = mode;
+    addAppState.autoPort = true;
+    $("addAppPort").value = "";
+    $("addAppContainerPort").value = "";
     document.querySelectorAll("[data-addapp-mode]").forEach((tab) => {
       const active = tab.dataset.addappMode === mode;
       tab.classList.toggle("active", active);
-      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.setAttribute("aria-checked", active ? "true" : "false");
     });
     $("addAppImportPanel").classList.toggle("hidden", mode !== "import");
     $("addAppImagePanel").classList.toggle("hidden", mode !== "image");
     $("addAppNote").textContent = mode === "import"
-      ? "Imported files stay on the server and are mounted into the container, so you can edit them anytime."
-      : "Runs any local or registry image. Missing images are pulled automatically.";
+      ? "Imported files stay on the server and are mounted into the container, so you can edit them anytime. You can change the runtime or delete the app later from its details."
+      : "Runs any local or registry image. Missing images are pulled automatically. You can delete the app later from its details.";
     setAddAppError("");
-    if (mode === "image") suggestImagePort(); else suggestImportPort();
+    updateAddAppUI();
+  }
+  function defaultImportPort() {
+    const runtime = $("addAppRuntime").value;
+    if (ADD_APP_DEFAULTS[runtime]) return ADD_APP_DEFAULTS[runtime];
+    const names = addAppState.files.map(fileRelativePath).join("\n").toLowerCase();
+    if (names.includes("package.json")) return 3000;
+    if (names.includes("requirements.txt") || names.includes(".py")) return 8000;
+    if (names.includes(".html")) return 8080;
+    return null;
   }
   function suggestImportPort() {
-    if ($("addAppPort").value.trim()) return;
-    const runtime = $("addAppRuntime").value;
-    if (ADD_APP_DEFAULTS[runtime]) { $("addAppPort").value = ADD_APP_DEFAULTS[runtime]; return; }
-    const names = addAppState.files.map(fileRelativePath).join("\n").toLowerCase();
-    if (names.includes("package.json")) $("addAppPort").value = 3000;
-    else if (names.includes("requirements.txt") || names.includes(".py")) $("addAppPort").value = 8000;
-    else if (names.includes(".html")) $("addAppPort").value = 8080;
+    if (!addAppState.autoPort) return;
+    const def = defaultImportPort();
+    if (def) $("addAppPort").value = def;
   }
   function suggestImagePort() {
+    if (!addAppState.autoPort) return;
     const image = $("addAppImage").value.trim().toLowerCase();
-    if (!image || $("addAppPort").value.trim()) return;
+    if (!image) return;
     for (const [key, hostPort, containerPort] of ADD_APP_IMAGE_HINTS) {
       if (image.includes(key)) {
         $("addAppPort").value = hostPort;
@@ -411,23 +432,100 @@
     else label.textContent = "Selected: " + addAppState.files.length + " files";
     if (addAppState.files.length && !$("addAppName").value.trim()) {
       const guessed = suggestedAppName(fileRelativePath(addAppState.files[0]).split("/")[0]);
-      if (guessed) $("addAppName").value = guessed;
+      if (guessed) {
+        $("addAppName").value = guessed;
+        if (addAppState.autoPort) suggestImportPort();
+      }
     }
-    suggestImportPort();
+    updateAddAppUI();
+  }
+  function updateAddAppRuntimeHint() {
+    const rt = $("addAppRuntime").value;
+    $("addAppRuntimeHint").textContent = ADD_APP_RUNTIME_HINTS[rt] || ADD_APP_RUNTIME_HINTS.auto;
+  }
+  function updateAddAppProgress() {
+    const mode = addAppState.mode;
+    const sourceReady = mode === "image"
+      ? !!$("addAppImage").value.trim()
+      : !!(addAppState.files.length || $("addAppHostPath").value.trim());
+    const nameReady = !!$("addAppName").value.trim();
+    const step1 = $("addAppStep1"), step2 = $("addAppStep2"), step3 = $("addAppStep3");
+    step1.classList.toggle("done", sourceReady);
+    step1.classList.toggle("active", !sourceReady);
+    step2.classList.toggle("done", sourceReady && nameReady);
+    step2.classList.toggle("active", sourceReady && !nameReady);
+    step3.classList.toggle("active", sourceReady && nameReady);
+  }
+  function updateAddAppSummary() {
+    const host = el("div", "setup-summary");
+    const addRow = (key, value) => {
+      const row = el("div", "summary-row");
+      row.appendChild(el("span", "summary-key", key));
+      row.appendChild(el("span", "summary-val", value));
+      host.appendChild(row);
+    };
+    const mode = addAppState.mode;
+    const name = $("addAppName").value.trim();
+    const port = $("addAppPort").value.trim() || (mode === "import" ? defaultImportPort() : null);
+    const server = (state.engine && state.engine.hostname) || "this server";
+    if (mode === "import") {
+      const hostPath = $("addAppHostPath").value.trim();
+      const files = addAppState.files;
+      addRow("Source", hostPath ? "Server folder: " + hostPath
+        : files.length ? "Upload: " + (files.length === 1 ? files[0].name : files.length + " files")
+        : "Choose files or a server folder in step 2");
+      addRow("Runtime", ADD_APP_RUNTIME_LABELS[$("addAppRuntime").value] || "Auto-detect");
+      addRow("App folder", hostPath || "APPS_DIR/" + (name || "<name>"));
+    } else {
+      const image = $("addAppImage").value.trim();
+      addRow("Image", image || "Choose or type an image in step 2");
+      addRow("App files", "None — runs the image directly");
+    }
+    addRow("Name", name || "auto from source");
+    addRow("Access", port ? server + ":" + port + (mode === "import" ? " → container " + ($("addAppContainerPort").value.trim() || port) : "") : "Port suggested from runtime/image");
+    addRow("Behavior", $("addAppStart").checked ? "Start now · " + $("addAppRestart").value : "Create only (not started)");
+    const box = $("addAppSummary");
+    box.innerHTML = "";
+    box.appendChild(host);
+  }
+  function updateAddAppUI() {
+    updateAddAppRuntimeHint();
+    updateAddAppProgress();
+    updateAddAppSummary();
   }
   async function loadAddAppImages() {
     try {
       const rows = await api("/api/images");
-      const list = $("addAppImageList");
-      if (!list) return;
-      list.innerHTML = "";
+      const tags = [];
       for (const img of rows || []) {
         for (const tag of img.repoTags || []) {
-          const opt = document.createElement("option");
-          opt.value = tag;
-          list.appendChild(opt);
+          if (tag && !tags.includes(tag)) tags.push(tag);
         }
       }
+      addAppState.localImages = tags;
+      const list = $("addAppImageList");
+      list.innerHTML = "";
+      for (const tag of tags) {
+        const opt = document.createElement("option");
+        opt.value = tag;
+        list.appendChild(opt);
+      }
+      const chips = $("addAppImageChips");
+      chips.innerHTML = "";
+      for (const tag of tags.slice(0, 8)) {
+        const b = el("button", "image-chip", tag);
+        b.type = "button";
+        b.addEventListener("click", () => {
+          $("addAppImage").value = tag;
+          addAppState.autoPort = true;
+          $("addAppPort").value = "";
+          $("addAppContainerPort").value = "";
+          suggestImagePort();
+          updateAddAppUI();
+        });
+        chips.appendChild(b);
+      }
+      chips.classList.toggle("hidden", !tags.length);
     } catch (_) { /* picker is optional */ }
   }
   function collectAddAppImagePayload() {
@@ -463,6 +561,8 @@
     $("addAppHostPath").value = "";
     $("addAppRestart").value = "unless-stopped";
     $("addAppStart").checked = true;
+    $("addAppRuntime").value = "auto";
+    addAppState.autoPort = true;
     setAddAppMode("import");
     back.classList.remove("hidden");
     modal.classList.remove("hidden");
@@ -529,6 +629,167 @@
     }
   }
   /* ================== END ADD-APP FEATURE ================== */
+
+  /* ==================== DELETE & RUNTIME CONTROLS ====================
+     Delete a container (optionally its imported app files) and manage the
+     Node.js/Python runtime of apps added through TigerDoc. */
+  const deleteAppState = { id: null, name: "", appDir: "", managed: false };
+  const runtimeState = { loadedFor: "" };
+
+  function setDeleteAppError(msg) {
+    const el = $("deleteAppError");
+    el.textContent = msg || "";
+    el.classList.toggle("hidden", !msg);
+  }
+  function openDeleteApp(c) {
+    if (!c) return;
+    const labels = c.labels || {};
+    deleteAppState.id = c.id;
+    deleteAppState.name = c.name;
+    deleteAppState.appDir = labels["tigerdoc.appdir"] || "";
+    deleteAppState.managed = labels["tigerdoc.managed"] === "1";
+    const running = ["running", "paused", "restarting"].includes(String(c.state || "").toLowerCase());
+    $("deleteAppSub").textContent = running
+      ? "This permanently removes the container. It will be stopped first."
+      : "This permanently removes the container.";
+    const target = $("deleteAppTarget");
+    target.innerHTML = "";
+    target.appendChild(icon("trash"));
+    target.appendChild(el("strong", null, c.name + " (" + String(c.id).slice(0, 12) + ")"));
+    const canDeleteFiles = deleteAppState.managed && !!deleteAppState.appDir;
+    $("deleteAppFilesRow").classList.toggle("hidden", !canDeleteFiles);
+    $("deleteAppFiles").checked = false;
+    $("deleteAppForce").checked = false;
+    $("deleteAppNote").textContent = canDeleteFiles
+      ? "App files at " + deleteAppState.appDir + " are kept by default. Check the box above to delete them too; only folders inside the app directory can be removed."
+      : "The container will be removed. No TigerDoc-managed app files are attached to it.";
+    setDeleteAppError("");
+    $("deleteAppBackdrop").classList.remove("hidden");
+    $("deleteAppModal").classList.remove("hidden");
+    document.body.classList.add("modal-open");
+    $("deleteAppCancel").focus();
+  }
+  function closeDeleteApp() {
+    $("deleteAppBackdrop")?.classList.add("hidden");
+    $("deleteAppModal")?.classList.add("hidden");
+    if ($("addAppModal")?.classList.contains("hidden")) document.body.classList.remove("modal-open");
+    setDeleteAppError("");
+  }
+  async function confirmDeleteApp() {
+    const btn = $("deleteAppConfirm");
+    btn.disabled = true;
+    btn.textContent = "Deleting...";
+    const name = deleteAppState.name;
+    try {
+      const data = await api("/api/apps/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: deleteAppState.id,
+          force: $("deleteAppForce").checked,
+          deleteFiles: $("deleteAppFiles").checked,
+        }),
+      });
+      closeDeleteApp();
+      if (state.drawer.open) closeDrawer();
+      toast((data && data.filesDeleted ? "App and files deleted: " : "Container deleted: ") + name, "success");
+      await loadContainers();
+    } catch (err) {
+      setDeleteAppError(err.message || "Could not delete app");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Delete app";
+    }
+  }
+
+  function runtimeVisibleFor(c) {
+    if (!c) return false;
+    const labels = c.labels || {};
+    return labels["tigerdoc.managed"] === "1" && (labels["tigerdoc.runtime"] === "nodejs" || labels["tigerdoc.runtime"] === "python");
+  }
+  function setRuntimeError(msg) {
+    const el = $("runtimeError");
+    el.textContent = msg || "";
+    el.classList.toggle("hidden", !msg);
+  }
+  function commandToString(cmd) {
+    return (Array.isArray(cmd) ? cmd : []).map((a) => /\s|['"]/.test(a) ? "'" + String(a).replace(/'/g, "'\\''") + "'" : String(a)).join(" ");
+  }
+  async function loadRuntimeInfo(c, force) {
+    if (!c) return;
+    const key = c.id + ":" + c.image;
+    if (!force && runtimeState.loadedFor === key) return;
+    setRuntimeError("");
+    try {
+      const info = await api("/api/apps/" + encodeURIComponent(c.id) + "/runtime");
+      runtimeState.loadedFor = key;
+      const title = info.runtime === "nodejs" ? "Node.js" : info.runtime === "python" ? "Python" : "Runtime";
+      $("runtimeTitle").textContent = title + " settings";
+      $("runtimeMeta").textContent = [info.image, info.appDir].filter(Boolean).join(" · ");
+      const sel = $("runtimeVersion");
+      sel.innerHTML = "";
+      for (const v of info.versions || []) {
+        const o = el("option", null, v);
+        o.value = v;
+        sel.appendChild(o);
+      }
+      const custom = el("option", null, "Custom image…");
+      custom.value = "__custom__";
+      sel.appendChild(custom);
+      if ((info.versions || []).includes(info.image)) {
+        sel.value = info.image;
+        $("runtimeCustomImage").value = "";
+      } else {
+        sel.value = "__custom__";
+        $("runtimeCustomImage").value = info.image || "";
+      }
+      $("runtimeCustomImageRow").classList.toggle("hidden", sel.value !== "__custom__");
+      $("runtimeCommand").value = commandToString(info.cmd);
+      $("runtimeEnv").value = (info.env || []).join("\n");
+      $("runtimeReinstall").checked = false;
+    } catch (err) {
+      setRuntimeError(err.message || "Could not load runtime settings");
+    }
+  }
+  function collectRuntimePayload(reinstallOverride) {
+    const ver = $("runtimeVersion").value;
+    const image = ver === "__custom__" ? $("runtimeCustomImage").value.trim() : ver;
+    if (!image) throw new Error("Choose a runtime image.");
+    const cmdRaw = $("runtimeCommand").value.trim();
+    const cmd = cmdRaw ? splitCommand(cmdRaw) : [];
+    const env = $("runtimeEnv").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    for (const e of env) {
+      if (!e.includes("=") || e.startsWith("=")) throw new Error("Invalid env var: " + e + " (expected KEY=VALUE)");
+    }
+    const payload = { image, env, reinstall: reinstallOverride != null ? reinstallOverride : $("runtimeReinstall").checked, start: true };
+    if (cmd.length) payload.cmd = cmd;
+    return payload;
+  }
+  async function saveRuntime(reinstallOverride) {
+    const c = state.selectedRow;
+    if (!c) return;
+    const save = $("runtimeSave"), btn2 = $("runtimeReinstallBtn");
+    save.disabled = btn2.disabled = true;
+    setRuntimeError("");
+    try {
+      const payload = collectRuntimePayload(reinstallOverride);
+      const data = await api("/api/apps/" + encodeURIComponent(c.id) + "/runtime", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      runtimeState.loadedFor = "";
+      toast(payload.reinstall ? "Dependencies reinstalled and app restarted" : "Runtime updated: " + payload.image, "success");
+      await loadContainers();
+      const newId = (data && data.id) ? String(data.id).slice(0, 12) : c.id;
+      openDrawer(newId, "runtime");
+    } catch (err) {
+      setRuntimeError(err.message || "Could not update runtime");
+    } finally {
+      save.disabled = btn2.disabled = false;
+    }
+  }
+  /* ================== END DELETE & RUNTIME CONTROLS ================== */
   function renderTable() {
     const rows = visibleRows();
     $("count").textContent = plural(rows.length, "container") + (rows.length !== state.rows.length ? " of " + state.rows.length : "");
@@ -768,11 +1029,13 @@
     renderDrawer();
     if (state.drawer.tab === "logs") startLogStream();
     else stopLogStream();
+    if (state.drawer.tab === "runtime") loadRuntimeInfo(state.selectedRow);
     $("logClose").focus();
   }
 
   function closeDrawer() {
     if (!state.drawer.open) return;
+    if (!$("deleteAppModal").classList.contains("hidden")) closeDeleteApp();
     state.drawer.open = false;
     state.selectedId = null;
     state.selectedRow = null;
@@ -796,6 +1059,7 @@
     renderDrawer();
     if (tab === "logs") startLogStream();
     else stopLogStream();
+    if (tab === "runtime" && state.selectedRow) loadRuntimeInfo(state.selectedRow);
   }
 
   function renderDrawer() {
@@ -822,11 +1086,20 @@
     renderDrawerLifecycle(c);
     renderOverview(c);
 
+    const canRuntime = runtimeVisibleFor(c);
+    $("runtimeTab").classList.toggle("hidden", !canRuntime);
+    if (!canRuntime && state.drawer.tab === "runtime") state.drawer.tab = "overview";
+    $("runtimeTab").textContent = (c.labels || {})["tigerdoc.runtime"] === "python" ? "Python" : "Node.js";
+    $("runtimeMeta").textContent = [c.image, (c.labels || {})["tigerdoc.appdir"]].filter(Boolean).join(" · ");
+
     $("overviewTab").classList.toggle("active", state.drawer.tab === "overview");
     $("overviewTab").setAttribute("aria-selected", String(state.drawer.tab === "overview"));
+    $("runtimeTab").classList.toggle("active", state.drawer.tab === "runtime");
+    $("runtimeTab").setAttribute("aria-selected", String(state.drawer.tab === "runtime"));
     $("logsTab").classList.toggle("active", state.drawer.tab === "logs");
     $("logsTab").setAttribute("aria-selected", String(state.drawer.tab === "logs"));
     $("overviewPanel").classList.toggle("hidden", state.drawer.tab !== "overview");
+    $("runtimePanel").classList.toggle("hidden", state.drawer.tab !== "runtime");
     $("logsPanel").classList.toggle("hidden", state.drawer.tab !== "logs");
     $("drawerExpandBtn").innerHTML = "";
     $("drawerExpandBtn").appendChild(icon(state.drawer.fullscreen ? "minimize" : "maximize"));
@@ -852,6 +1125,9 @@
     } else {
       host.appendChild(makeBtn("start", "Start", "play"));
     }
+    const del = btn("btn btn-sm btn-danger", "Delete", "Delete app (and optionally its files)", () => openDeleteApp(c), "trash");
+    del.disabled = busy;
+    host.appendChild(del);
     host.appendChild(el("span", "drawer-state-note", c.status || s));
   }
 
@@ -1241,7 +1517,7 @@
     $("logClose").addEventListener("click", closeDrawer);
     $("drawerBackdrop").addEventListener("click", closeDrawer);
 
-    // add-app feature wiring (easy to reverse)
+    // add-app / delete / runtime wiring (easy to reverse)
     $("addAppBtn")?.addEventListener("click", openAddApp);
     $("addAppClose")?.addEventListener("click", closeAddApp);
     $("addAppCancel")?.addEventListener("click", closeAddApp);
@@ -1251,13 +1527,20 @@
       tab.addEventListener("click", () => setAddAppMode(tab.dataset.addappMode));
     });
     $("addAppFiles")?.addEventListener("change", (e) => updateAddAppFiles(e.target.files));
-    $("addAppRuntime")?.addEventListener("change", suggestImportPort);
+    $("addAppRuntime")?.addEventListener("change", () => { suggestImportPort(); updateAddAppUI(); });
     $("addAppHostPath")?.addEventListener("input", (e) => {
-      if ($("addAppName").value.trim()) return;
-      const guessed = suggestedAppName(e.target.value.trim().split(/[\\/]/).filter(Boolean).pop());
-      if (guessed) $("addAppName").value = guessed;
+      if (!$("addAppName").value.trim()) {
+        const guessed = suggestedAppName(e.target.value.trim().split(/[\\/]/).filter(Boolean).pop());
+        if (guessed) $("addAppName").value = guessed;
+      }
+      updateAddAppUI();
     });
-    $("addAppImage")?.addEventListener("input", suggestImagePort);
+    $("addAppImage")?.addEventListener("input", () => { suggestImagePort(); updateAddAppUI(); });
+    $("addAppPort")?.addEventListener("input", () => { addAppState.autoPort = false; updateAddAppUI(); });
+    ["addAppName", "addAppContainerPort", "addAppRestart", "addAppStart", "addAppCommand", "addAppEnv"].forEach((id) => {
+      $(id)?.addEventListener("input", updateAddAppUI);
+      $(id)?.addEventListener("change", updateAddAppUI);
+    });
     const dropzone = $("addAppDropzone");
     if (dropzone) {
       dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("drag-over"); });
@@ -1268,6 +1551,23 @@
         updateAddAppFiles(e.dataTransfer && e.dataTransfer.files);
       });
     }
+    $("deleteAppClose")?.addEventListener("click", closeDeleteApp);
+    $("deleteAppCancel")?.addEventListener("click", closeDeleteApp);
+    $("deleteAppBackdrop")?.addEventListener("click", closeDeleteApp);
+    $("deleteAppConfirm")?.addEventListener("click", confirmDeleteApp);
+    $("deleteAppFiles")?.addEventListener("change", (e) => {
+      $("deleteAppNote").textContent = e.target.checked
+        ? "Both the container and the imported app folder will be permanently deleted."
+        : "App files at " + deleteAppState.appDir + " are kept; only the container is removed.";
+    });
+    $("runtimeTab")?.addEventListener("click", () => setDrawerTab("runtime"));
+    $("runtimeReload")?.addEventListener("click", () => loadRuntimeInfo(state.selectedRow, true));
+    $("runtimeSave")?.addEventListener("click", () => saveRuntime());
+    $("runtimeReinstallBtn")?.addEventListener("click", () => saveRuntime(true));
+    $("runtimeVersion")?.addEventListener("change", (e) => {
+      $("runtimeCustomImageRow").classList.toggle("hidden", e.target.value !== "__custom__");
+      if (e.target.value !== "__custom__") $("runtimeCustomImage").value = "";
+    });
     $("drawerExpandBtn").addEventListener("click", () => {
       state.drawer.fullscreen = !state.drawer.fullscreen;
       renderDrawer();
@@ -1297,6 +1597,8 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        const deleteModal = $("deleteAppModal");
+        if (deleteModal && !deleteModal.classList.contains("hidden")) { e.preventDefault(); closeDeleteApp(); return; }
         const addAppModal = $("addAppModal");
         if (addAppModal && !addAppModal.classList.contains("hidden")) { e.preventDefault(); closeAddApp(); return; }
         if (state.drawer.open) { e.preventDefault(); closeDrawer(); }
@@ -1304,7 +1606,7 @@
         else if (state.filter) { e.preventDefault(); state.filter = ""; $("search").value = ""; render(); }
         return;
       }
-      if (e.key === "Tab" && state.drawer.open) { trapDrawerFocus(e); return; }
+      if (e.key === "Tab" && state.drawer.open && $("deleteAppModal").classList.contains("hidden")) { trapDrawerFocus(e); return; }
       if (isTypingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "/") { e.preventDefault(); $("search").focus(); $("search").select(); }
       else if (e.key === "r" || e.key === "R") { e.preventDefault(); loadContainers(); }

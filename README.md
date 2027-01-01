@@ -12,8 +12,10 @@ architecture, and troubleshooting): **[Wiki](https://github.com/Tiiker1/tigerdoc
 
 - Single container table with search, state filters, Compose project shortcuts, and 5-second auto-refresh
 - Start / stop / restart / pause / unpause containers
-- **Add app** (`+`) button: import app files (`.zip`, files, or an existing server folder) with automatic Node.js / Python / static detection, or run any existing Docker image (missing images pull automatically)
-- Container drawer with Overview (state, image, command, ports, labels) and live streaming logs over WebSocket (follow, tail, timestamps, wrap, copy)
+- **Add app** (`+`) button: guided 3-step setup to import app files (`.zip`, files, or an existing server folder) with automatic Node.js / Python / static detection, or run any existing Docker image (missing images pull automatically)
+- Per-app **Runtime** controls (Node.js / Python): change runtime version/image, start command, and environment variables, reinstall dependencies, or restart
+- **Delete app** with an optional "also delete imported app files" confirmation
+- Container drawer with Overview (state, image, command, ports, labels), Runtime controls, and live streaming logs over WebSocket (follow, tail, timestamps, wrap, copy)
 - Dark / light theme, responsive
 
 ## Quick start
@@ -70,18 +72,21 @@ public IPs get `403`. **Do not port-forward the port**, and don't set
 `ALLOW_ALL=true` on a host with a public address. There is no authentication
  yet — the LAN guard is today's protection.
 
-The Docker socket is root-equivalent. The **Add app** / import endpoints can upload files to `APPS_DIR`, bind-mount server directories into containers, and create/start containers. Sensitive host paths (`/etc`, `/root`, `/run`, Docker socket, etc.) are blocked, but there is no authentication — keep the dashboard on a trusted LAN only.
+The Docker socket is root-equivalent. The **Add app** / import / delete / runtime endpoints can upload files to `APPS_DIR`, bind-mount server directories, create/recreate/start/remove containers, and delete imported app folders. Sensitive host paths (`/etc`, `/root`, `/run`, Docker socket, etc.) are blocked, and app file deletion is restricted to folders inside `APPS_DIR`, but there is no authentication — keep the dashboard on a trusted LAN only.
 
 ## Usage
 
 - Table lists all containers; search filters by name/image/ID/port, sidebar and toolbar filter by state, and Compose projects filter by project label.
-- Click **+ (Add app)** to host an app:
-  - **Import files**: drop a `.zip` or select app files, or point to a folder already on the server. Runtime (Node.js / Python / static HTML), start command, and default port are detected automatically; dependencies in `package.json` / `requirements.txt` are installed on start.
-  - **Use an image**: pick a local image or type any registry image; a port is suggested from the image name. Missing images are pulled automatically.
-  - **Advanced options** (collapsed) let you override container port, command, env vars, restart policy, or start behavior.
-- Per-row actions appear per state: start, stop, restart, pause, unpause, and **Logs**.
-- Click a row to open the container drawer; **Logs** offers follow (live), tail size, timestamps, wrap, and copy.
-- Shortcuts: `/` focuses search, `R` refreshes, `Esc` closes the drawer or clears search.
+- Click **+ (Add app)** for a 3-step setup screen with a live summary of what will be created:
+  1. **Choose source**: "Import app files" or "Use a Docker image" (large choice cards).
+  2. **Set up your app**: drop a `.zip` or select app files, or point to a folder already on the server; or pick a local image chip / type any registry image. Runtime (Node.js / Python / static HTML), start command, and default port are detected automatically; dependencies in `package.json` / `requirements.txt` are installed on start.
+  3. **Review & add**: check the source, runtime/image, name, access port and start behavior before creating. Collapsed **Advanced options** let you override container port, command, env vars, restart policy, or start behavior.
+- Click a row to open the container drawer:
+  - **Overview**: state, image, command, ports, labels, and lifecycle buttons plus **Delete**.
+  - **Runtime** (Node.js / Python apps added through TigerDoc): pick a runtime version (`node:20/22/24-alpine`, `python:3.11/3.12/3.13-alpine` or custom image), edit start command and env vars, reinstall dependencies, and save & restart. Saving recreates the container while keeping its name, port, and app files.
+  - **Logs**: follow (live), tail size, timestamps, wrap, and copy.
+- **Delete** in the drawer shows a confirmation with a checkbox to also delete imported app files (only folders inside `APPS_DIR`), plus an optional force-remove toggle.
+- Shortcuts: `/` focuses search, `R` refreshes, `Esc` closes dialogs/drawer or clears search.
 
 ## HTTP API
 
@@ -93,6 +98,9 @@ The Docker socket is root-equivalent. The **Add app** / import endpoints can upl
 | POST   | `/api/images/pull`            | Pull an image (`{"image":"name:tag"}`) |
 | GET    | `/api/images`                 | Local images for the Add app picker |
 | POST   | `/api/apps/import`            | Multipart upload (.zip or files) or server folder path → bind-mounted container |
+| POST   | `/api/apps/delete`            | Remove container; `{"deleteFiles":true}` also deletes its folder inside `APPS_DIR` |
+| GET    | `/api/apps/{id}/runtime`      | Runtime details, current env/command and version suggestions for managed apps |
+| POST   | `/api/apps/{id}/runtime`      | Change version/image, command, env vars, reinstall dependencies and recreate |
 | POST   | `/api/containers/{id}/start`  | Start |
 | POST   | `/api/containers/{id}/stop`   | Stop (graceful, `STOP_TIMEOUT`) |
 | POST   | `/api/containers/{id}/restart`| Restart |

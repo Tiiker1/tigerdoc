@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -45,6 +46,324 @@ var appRuntimes = map[string]appRuntimeSpec{
 	"nodejs": {name: "nodejs", image: "node:20-alpine", workDir: "/app", containerPort: 3000, hostPort: 3000},
 	"python": {name: "python", image: "python:3.12-alpine", workDir: "/app", containerPort: 8000, hostPort: 8000},
 	"static": {name: "static", image: "nginx:alpine", workDir: "/usr/share/nginx/html", containerPort: 80, hostPort: 8080},
+}
+
+// suggested runtime images shown in the per-app runtime controls.
+var runtimeImages = map[string][]string{
+	"nodejs": {"node:20-alpine", "node:22-alpine", "node:24-alpine"},
+	"python": {"python:3.11-alpine", "python:3.12-alpine", "python:3.13-alpine"},
+}
+
+type AppRuntimeInfo struct {
+	Managed   bool     `json:"managed"`
+	CanManage bool     `json:"canManage"`
+	Runtime   string   `json:"runtime,omitempty"`
+	AppDir    string   `json:"appDir,omitempty"`
+	Image     string   `json:"image"`
+	Cmd       []string `json:"cmd,omitempty"`
+	Env       []string `json:"env,omitempty"`
+	Versions  []string `json:"versions,omitempty"`
+}
+
+type UpdateAppRuntimeRequest struct {
+	Image     string   `json:"image,omitempty"`
+	Cmd       []string `json:"cmd,omitempty"`
+	Env       []string `json:"env,omitempty"`
+	Reinstall bool     `json:"reinstall,omitempty"`
+	Start     *bool    `json:"start,omitempty"` // defaults to true
+}
+
+func (s *Server) handleDeleteApp(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var in struct {
+		ID          string `json:"id"`
+		Force       bool   `json:"force"`
+		DeleteFiles bool   `json:"deleteFiles"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	id := strings.TrimSpace(in.ID)
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "container id is required"})
+		return
+	}
+	inspectCtx, inspectCancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
+	insp, inspectErr := s.docker.InspectContainer(inspectCtx, id)
+	inspectCancel()
+
+	appDir := ""
+	note := ""
+	if in.DeleteFiles {
+		if inspectErr == nil && insp != nil && insp.Config.Labels["tigerdoc.managed"] == "1" {
+			appDir = strings.TrimSpace(insp.Config.Labels["tigerdoc.appdir"])
+		}
+		if appDir == "" {
+			note = "No TigerDoc-managed app folder is attached to this container; only the container was removed."
+		} else if ok, reason := s.safeManagedAppDir(appDir); !ok {
+			note = reason
+			appDir = ""
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
+	defer cancel()
+	if inspectErr == nil && insp != nil && insp.State.Running && !in.Force {
+		_ = s.docker.Control(ctx, id, "stop", s.cfg.StopTimeout)
+	}
+	err := s.docker.Remove(ctx, id, in.Force)
+	if err != nil && !in.Force {
+		// Stop may have been skipped or refused; retry with force once.
+		err = s.docker.Remove(ctx, id, true)
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	filesDeleted := false
+	if appDir != "" {
+		if rmErr := os.RemoveAll(appDir); rmErr == nil {
+			filesDeleted = true
+		} else {
+			note = "Container removed, but app files could not be deleted: " + rmErr.Error()
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": "deleted", "id": id, "filesDeleted": filesDeleted, "appDir": appDir, "note": note,
+	})
+}
+
+// safeManagedAppDir only allows deleting app folders inside APPS_DIR, never
+// APPS_DIR itself or arbitrary host paths.
+func (s *Server) safeManagedAppDir(appDir string) (bool, string) {
+	base := filepath.Clean(s.cfg.AppsDir)
+	if base == "" || !filepath.IsAbs(base) {
+		return false, "APPS_DIR is not an absolute path; app files were kept."
+	}
+	clean := filepath.Clean(appDir)
+	if clean == base || !strings.HasPrefix(clean, base+string(os.PathSeparator)) {
+		return false, "App folder is outside APPS_DIR; app files were kept."
+	}
+	if err := checkHostImportPath(clean); err != nil {
+		return false, "App folder is not an allowed path; app files were kept."
+	}
+	return true, ""
+}
+
+func (s *Server) handleGetAppRuntime(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
+	defer cancel()
+	insp, err := s.docker.InspectContainer(ctx, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	labels := insp.Config.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	managed := labels["tigerdoc.managed"] == "1"
+	runtimeName := labels["tigerdoc.runtime"]
+	writeJSON(w, http.StatusOK, AppRuntimeInfo{
+		Managed:   managed,
+		CanManage: managed && (runtimeName == "nodejs" || runtimeName == "python"),
+		Runtime:   runtimeName,
+		AppDir:    strings.TrimSpace(labels["tigerdoc.appdir"]),
+		Image:     insp.Config.Image,
+		Cmd:       insp.Config.Cmd,
+		Env:       userEnv(insp.Config.Env),
+		Versions:  runtimeImages[runtimeName],
+	})
+}
+
+// handleUpdateAppRuntime applies per-app Node.js/Python runtime settings by
+// recreating the container with the same name, ports, binds and labels.
+func (s *Server) handleUpdateAppRuntime(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var in UpdateAppRuntimeRequest
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body: " + err.Error()})
+		return
+	}
+	id := r.PathValue("id")
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.ListTimeout)
+	defer cancel()
+	insp, err := s.docker.InspectContainer(ctx, id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	labels := insp.Config.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	runtimeName := labels["tigerdoc.runtime"]
+	if labels["tigerdoc.managed"] != "1" || (runtimeName != "nodejs" && runtimeName != "python") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "runtime controls are only available for apps added through TigerDoc"})
+		return
+	}
+
+	image := strings.TrimSpace(in.Image)
+	if image == "" {
+		image = insp.Config.Image
+	}
+	cmd := in.Cmd
+	if len(cmd) == 0 {
+		cmd = insp.Config.Cmd
+	}
+	if in.Reinstall {
+		cmd = withDependencyInstall(runtimeName, cmd)
+	}
+	env := insp.Config.Env
+	if in.Env != nil {
+		env = append([]string{}, in.Env...)
+	}
+	ports, err := portBindingsFromInspect(insp)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(ports) > 0 {
+		hasPort := false
+		for _, e := range env {
+			if strings.HasPrefix(e, "PORT=") {
+				hasPort = true
+				break
+			}
+		}
+		if !hasPort {
+			env = append(env, "PORT="+strconv.Itoa(ports[0].ContainerPort))
+		}
+	}
+	restart := insp.HostConfig.RestartPolicy.Name
+	if restart == "" {
+		restart = "unless-stopped"
+	}
+	start := true
+	if in.Start != nil {
+		start = *in.Start
+	}
+	req := CreateContainerRequest{
+		Name:          strings.TrimPrefix(insp.Name, "/"),
+		Image:         image,
+		Cmd:           cmd,
+		Env:           env,
+		Ports:         ports,
+		Binds:         insp.HostConfig.Binds,
+		WorkingDir:    insp.Config.WorkingDir,
+		RestartPolicy: restart,
+		Start:         start,
+		Labels:        labels,
+	}
+	req, err = normalizeCreateContainerRequest(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	// Containers are immutable: stop and remove the old one before recreating
+	// it with the same name. App files are untouched.
+	if insp.State.Running {
+		_ = s.docker.Control(ctx, id, "stop", s.cfg.StopTimeout)
+	}
+	if err := s.docker.Remove(ctx, id, true); err != nil {
+		writeError(w, err)
+		return
+	}
+	res, err := s.createContainer(r, req)
+	writeCreateResult(w, res, err)
+}
+
+func portBindingsFromInspect(insp *dockerInspectResponse) ([]PortBindingRequest, error) {
+	var out []PortBindingRequest
+	for key, bindings := range insp.HostConfig.PortBindings {
+		parts := strings.SplitN(key, "/", 2)
+		cp, err := strconv.Atoi(parts[0])
+		if err != nil || cp < 1 || cp > 65535 {
+			continue
+		}
+		proto := "tcp"
+		if len(parts) == 2 && parts[1] != "" {
+			proto = strings.ToLower(parts[1])
+		}
+		for _, b := range bindings {
+			hp, err := strconv.Atoi(strings.TrimSpace(b.HostPort))
+			if err != nil || hp < 1 || hp > 65535 {
+				continue
+			}
+			out = append(out, PortBindingRequest{
+				HostIP: b.HostIP, HostPort: hp, ContainerPort: cp, Proto: proto,
+			})
+		}
+	}
+	return out, nil
+}
+
+var dockerBaseEnv = map[string]bool{
+	"PATH": true, "HOSTNAME": true, "HOME": true, "NODE_VERSION": true,
+	"YARN_VERSION": true, "PYTHON_VERSION": true, "PIP_VERSION": true,
+	"GPG_KEY": true, "LANG": true, "LC_ALL": true,
+}
+
+// userEnv strips base-image and Docker-injected variables so the runtime editor
+// shows only settings that are meaningful to the user.
+func userEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		k, _, ok := strings.Cut(e, "=")
+		if ok && dockerBaseEnv[k] {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func withDependencyInstall(runtime string, cmd []string) []string {
+	install := dependencyInstallSnippet(runtime)
+	if install == "" {
+		return cmd
+	}
+	if len(cmd) == 0 {
+		return []string{"sh", "-c", install}
+	}
+	if len(cmd) == 3 && cmd[0] == "sh" && cmd[1] == "-c" {
+		body := stripDependencyInstall(install, cmd[2])
+		return []string{"sh", "-c", install + "; " + body}
+	}
+	quoted := make([]string, len(cmd))
+	for i, a := range cmd {
+		quoted[i] = shellQuote(a)
+	}
+	return []string{"sh", "-c", install + "; exec " + strings.Join(quoted, " ")}
+}
+
+func dependencyInstallSnippet(runtime string) string {
+	switch runtime {
+	case "nodejs":
+		return "if [ -f package.json ]; then npm install --omit=dev; fi"
+	case "python":
+		return "if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi"
+	default:
+		return ""
+	}
+}
+
+// stripDependencyInstall avoids running the same install twice when an imported
+// app's command already begins with the install snippet.
+func stripDependencyInstall(install, body string) string {
+	for _, sep := range []string{"; ", " && ", ";"} {
+		if strings.HasPrefix(body, install+sep) {
+			return strings.TrimSpace(strings.TrimPrefix(body, install+sep))
+		}
+	}
+	return strings.TrimSpace(body)
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
 func (s *Server) handleImportApp(w http.ResponseWriter, r *http.Request) {
@@ -210,6 +529,11 @@ func (s *Server) handleImportApp(w http.ResponseWriter, r *http.Request) {
 		WorkingDir:    spec.workDir,
 		RestartPolicy: restart,
 		Start:         start,
+		Labels: map[string]string{
+			"tigerdoc.managed": "1",
+			"tigerdoc.runtime": runtimeName,
+			"tigerdoc.appdir":  appDir,
+		},
 	}
 	req, err = normalizeCreateContainerRequest(req)
 	if err != nil {
@@ -521,7 +845,7 @@ func packageJSONHasStart(dir string) bool {
 func runtimeCommand(runtime, dir string, containerPort int) []string {
 	switch runtime {
 	case "nodejs":
-		install := "if [ -f package.json ]; then npm install --omit=dev; fi; "
+		install := dependencyInstallSnippet(runtime) + "; "
 		if packageJSONHasStart(dir) {
 			return []string{"sh", "-c", install + "exec npm start"}
 		}
@@ -532,7 +856,7 @@ func runtimeCommand(runtime, dir string, containerPort int) []string {
 		return []string{"sh", "-c", install + "exec node " + strconv.Quote(entry)}
 
 	case "python":
-		install := "if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi; "
+		install := dependencyInstallSnippet(runtime) + "; "
 		entry := firstExisting(dir, "app.py", "main.py", "server.py", "wsgi.py", "manage.py")
 		if entry == "" {
 			if files, err := os.ReadDir(dir); err == nil {

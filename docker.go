@@ -189,6 +189,33 @@ type dockerContainer struct {
 	Status  string            `json:"Status"`
 }
 
+type dockerInspectResponse struct {
+	ID     string `json:"Id"`
+	Name   string `json:"Name"`
+	Image  string `json:"Image"`
+	Config struct {
+		Image        string              `json:"Image"`
+		Labels       map[string]string   `json:"Labels"`
+		Env          []string            `json:"Env"`
+		Cmd          []string            `json:"Cmd"`
+		WorkingDir   string              `json:"WorkingDir"`
+		ExposedPorts map[string]struct{} `json:"ExposedPorts"`
+	} `json:"Config"`
+	HostConfig dockerHostConfig `json:"HostConfig"`
+	State      struct {
+		Running  bool `json:"Running"`
+		ExitCode int  `json:"ExitCode"`
+	} `json:"State"`
+}
+
+func (d *Docker) InspectContainer(ctx context.Context, id string) (*dockerInspectResponse, error) {
+	var raw dockerInspectResponse
+	if err := d.get(ctx, "/containers/"+url.PathEscape(id)+"/json", &raw); err != nil {
+		return nil, err
+	}
+	return &raw, nil
+}
+
 func (d *Docker) ListContainers(ctx context.Context) ([]ContainerRow, error) {
 	var raw []dockerContainer
 	if err := d.get(ctx, "/containers/json?all=true", &raw); err != nil {
@@ -261,6 +288,7 @@ type CreateContainerRequest struct {
 	Start         bool                 `json:"start,omitempty"`
 	Binds         []string             `json:"binds,omitempty"`      // hostPath:containerPath[:ro|rw]
 	WorkingDir    string               `json:"workingDir,omitempty"` // absolute path inside container
+	Labels        map[string]string    `json:"labels,omitempty"`
 }
 
 type CreateContainerResponse struct {
@@ -290,6 +318,7 @@ type dockerCreateConfig struct {
 	Cmd          []string            `json:"Cmd,omitempty"`
 	Env          []string            `json:"Env,omitempty"`
 	WorkingDir   string              `json:"WorkingDir,omitempty"`
+	Labels       map[string]string   `json:"Labels,omitempty"`
 	ExposedPorts map[string]struct{} `json:"ExposedPorts,omitempty"`
 	HostConfig   dockerHostConfig    `json:"HostConfig,omitempty"`
 }
@@ -315,6 +344,12 @@ func (d *Docker) CreateContainer(ctx context.Context, req CreateContainerRequest
 	}
 	if len(req.Binds) > 0 {
 		cfg.HostConfig.Binds = append([]string{}, req.Binds...)
+	}
+	if len(req.Labels) > 0 {
+		cfg.Labels = map[string]string{}
+		for k, v := range req.Labels {
+			cfg.Labels[k] = v
+		}
 	}
 	if len(req.Ports) > 0 {
 		cfg.ExposedPorts = map[string]struct{}{}
