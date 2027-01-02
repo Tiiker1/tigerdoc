@@ -332,21 +332,15 @@
 
 
   /* ==================== ADD-APP FEATURE (easy to reverse) ====================
-     Guided 3-step setup: import files (zip / files / server folder) or use an
-     existing Docker image. To remove: delete this block + add-app/delete/runtime
+     Simple one-screen setup: import files (zip / files / server folder) or use
+     an existing Docker image. To remove: delete this block + add-app/delete/runtime
      markup in index.html + add-app CSS in style.css + apps.go + add-app handlers
      in server.go/docker.go + the add-app wiring lines in bind(). */
   const ADD_APP_DEFAULTS = { nodejs: 3000, python: 8000, static: 8080 };
-  const ADD_APP_RUNTIME_LABELS = {
-    auto: "Auto-detect (recommended)",
-    nodejs: "Node.js · node:20-alpine",
-    python: "Python · python:3.12-alpine",
-    static: "Static website · nginx:alpine",
-  };
   const ADD_APP_RUNTIME_HINTS = {
     auto: "Detected from your files; dependencies install automatically on start.",
-    nodejs: "Uses node:20-alpine. package.json dependencies install on start; server.js / app.js / npm start detected automatically.",
-    python: "Uses python:3.12-alpine. requirements.txt installs on start; app.py / main.py detected automatically.",
+    nodejs: "Uses node:26-alpine. package.json dependencies install on start; server.js / app.js / npm start detected automatically.",
+    python: "Uses python:3.15-alpine. requirements.txt installs on start; app.py / main.py detected automatically.",
     static: "Uses nginx:alpine and serves your HTML files read-only.",
   };
   const ADD_APP_IMAGE_HINTS = [
@@ -388,7 +382,7 @@
     document.querySelectorAll("[data-addapp-mode]").forEach((tab) => {
       const active = tab.dataset.addappMode === mode;
       tab.classList.toggle("active", active);
-      tab.setAttribute("aria-checked", active ? "true" : "false");
+      tab.setAttribute("aria-selected", active ? "true" : "false");
     });
     $("addAppImportPanel").classList.toggle("hidden", mode !== "import");
     $("addAppImagePanel").classList.toggle("hidden", mode !== "image");
@@ -443,55 +437,8 @@
     const rt = $("addAppRuntime").value;
     $("addAppRuntimeHint").textContent = ADD_APP_RUNTIME_HINTS[rt] || ADD_APP_RUNTIME_HINTS.auto;
   }
-  function updateAddAppProgress() {
-    const mode = addAppState.mode;
-    const sourceReady = mode === "image"
-      ? !!$("addAppImage").value.trim()
-      : !!(addAppState.files.length || $("addAppHostPath").value.trim());
-    const nameReady = !!$("addAppName").value.trim();
-    const step1 = $("addAppStep1"), step2 = $("addAppStep2"), step3 = $("addAppStep3");
-    step1.classList.toggle("done", sourceReady);
-    step1.classList.toggle("active", !sourceReady);
-    step2.classList.toggle("done", sourceReady && nameReady);
-    step2.classList.toggle("active", sourceReady && !nameReady);
-    step3.classList.toggle("active", sourceReady && nameReady);
-  }
-  function updateAddAppSummary() {
-    const host = el("div", "setup-summary");
-    const addRow = (key, value) => {
-      const row = el("div", "summary-row");
-      row.appendChild(el("span", "summary-key", key));
-      row.appendChild(el("span", "summary-val", value));
-      host.appendChild(row);
-    };
-    const mode = addAppState.mode;
-    const name = $("addAppName").value.trim();
-    const port = $("addAppPort").value.trim() || (mode === "import" ? defaultImportPort() : null);
-    const server = (state.engine && state.engine.hostname) || "this server";
-    if (mode === "import") {
-      const hostPath = $("addAppHostPath").value.trim();
-      const files = addAppState.files;
-      addRow("Source", hostPath ? "Server folder: " + hostPath
-        : files.length ? "Upload: " + (files.length === 1 ? files[0].name : files.length + " files")
-        : "Choose files or a server folder in step 2");
-      addRow("Runtime", ADD_APP_RUNTIME_LABELS[$("addAppRuntime").value] || "Auto-detect");
-      addRow("App folder", hostPath || "APPS_DIR/" + (name || "<name>"));
-    } else {
-      const image = $("addAppImage").value.trim();
-      addRow("Image", image || "Choose or type an image in step 2");
-      addRow("App files", "None — runs the image directly");
-    }
-    addRow("Name", name || "auto from source");
-    addRow("Access", port ? server + ":" + port + (mode === "import" ? " → container " + ($("addAppContainerPort").value.trim() || port) : "") : "Port suggested from runtime/image");
-    addRow("Behavior", $("addAppStart").checked ? "Start now · " + $("addAppRestart").value : "Create only (not started)");
-    const box = $("addAppSummary");
-    box.innerHTML = "";
-    box.appendChild(host);
-  }
   function updateAddAppUI() {
     updateAddAppRuntimeHint();
-    updateAddAppProgress();
-    updateAddAppSummary();
   }
   async function loadAddAppImages() {
     try {

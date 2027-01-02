@@ -12,7 +12,7 @@ architecture, and troubleshooting): **[Wiki](https://github.com/Tiiker1/tigerdoc
 
 - Single container table with search, state filters, Compose project shortcuts, and 5-second auto-refresh
 - Start / stop / restart / pause / unpause containers
-- **Add app** (`+`) button: guided 3-step setup to import app files (`.zip`, files, or an existing server folder) with automatic Node.js / Python / static detection, or run any existing Docker image (missing images pull automatically)
+- **Add app** (`+`) button: simple one-screen form to import app files (`.zip`, files, or an existing server folder) with automatic Node.js / Python / static detection, or run any existing Docker image (missing images pull automatically)
 - Per-app **Runtime** controls (Node.js / Python): change runtime version/image, start command, and environment variables, reinstall dependencies, or restart
 - **Delete app** with an optional "also delete imported app files" confirmation
 - Container drawer with Overview (state, image, command, ports, labels), Runtime controls, and live streaming logs over WebSocket (follow, tail, timestamps, wrap, copy)
@@ -77,13 +77,13 @@ The Docker socket is root-equivalent. The **Add app** / import / delete / runtim
 ## Usage
 
 - Table lists all containers; search filters by name/image/ID/port, sidebar and toolbar filter by state, and Compose projects filter by project label.
-- Click **+ (Add app)** for a 3-step setup screen with a live summary of what will be created:
-  1. **Choose source**: "Import app files" or "Use a Docker image" (large choice cards).
-  2. **Set up your app**: drop a `.zip` or select app files, or point to a folder already on the server; or pick a local image chip / type any registry image. Runtime (Node.js / Python / static HTML), start command, and default port are detected automatically; dependencies in `package.json` / `requirements.txt` are installed on start.
-  3. **Review & add**: check the source, runtime/image, name, access port and start behavior before creating. Collapsed **Advanced options** let you override container port, command, env vars, restart policy, or start behavior.
+- Click **+ (Add app)** for a single form with two tabs:
+  - **Import files**: drop a `.zip` or select app files, or point to a folder already on the server. Runtime (Node.js `node:26-alpine`, Python `python:3.15-alpine`, or static HTML via `nginx:alpine`), start command, and default port are detected automatically; dependencies in `package.json` / `requirements.txt` are installed on start.
+  - **Use an image**: pick a local image chip or type any registry image; missing images are pulled automatically.
+  - In both tabs, set the app name and server port, or expand **Advanced options** to override container port, command, env vars, restart policy, or start behavior.
 - Click a row to open the container drawer:
   - **Overview**: state, image, command, ports, labels, and lifecycle buttons plus **Delete**.
-  - **Runtime** (Node.js / Python apps added through TigerDoc): pick a runtime version (`node:20/22/24-alpine`, `python:3.11/3.12/3.13-alpine` or custom image), edit start command and env vars, reinstall dependencies, and save & restart. Saving recreates the container while keeping its name, port, and app files.
+  - **Runtime** (Node.js / Python apps added through TigerDoc): pick a runtime version (`node:26/24/22-alpine`, `python:3.15/3.14/3.13-alpine` or custom image), edit start command and env vars, reinstall dependencies, and save & restart. Saving recreates the container while keeping its name, port, and app files.
   - **Logs**: follow (live), tail size, timestamps, wrap, and copy.
 - **Delete** in the drawer shows a confirmation with a checkbox to also delete imported app files (only folders inside `APPS_DIR`), plus an optional force-remove toggle.
 - Shortcuts: `/` focuses search, `R` refreshes, `Esc` closes dialogs/drawer or clears search.

@@ -291,7 +291,7 @@ func TestStaticUI(t *testing.T) {
 
 	for _, tc := range []struct{ path, want string }{
 		{"/", "Docker Dashboard"},
-		{"/", "addAppSummary"},
+		{"/", "addAppModal"},
 		{"/app.js", "loadContainers"},
 		{"/app.js", "confirmDeleteApp"},
 		{"/style.css", "--accent"},

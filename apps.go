@@ -43,15 +43,15 @@ type appRuntimeSpec struct {
 }
 
 var appRuntimes = map[string]appRuntimeSpec{
-	"nodejs": {name: "nodejs", image: "node:20-alpine", workDir: "/app", containerPort: 3000, hostPort: 3000},
-	"python": {name: "python", image: "python:3.12-alpine", workDir: "/app", containerPort: 8000, hostPort: 8000},
+	"nodejs": {name: "nodejs", image: "node:26-alpine", workDir: "/app", containerPort: 3000, hostPort: 3000},
+	"python": {name: "python", image: "python:3.15-alpine", workDir: "/app", containerPort: 8000, hostPort: 8000},
 	"static": {name: "static", image: "nginx:alpine", workDir: "/usr/share/nginx/html", containerPort: 80, hostPort: 8080},
 }
 
-// suggested runtime images shown in the per-app runtime controls.
+// suggested runtime images shown in the per-app runtime controls (latest first).
 var runtimeImages = map[string][]string{
-	"nodejs": {"node:20-alpine", "node:22-alpine", "node:24-alpine"},
-	"python": {"python:3.11-alpine", "python:3.12-alpine", "python:3.13-alpine"},
+	"nodejs": {"node:26-alpine", "node:24-alpine", "node:22-alpine"},
+	"python": {"python:3.15-alpine", "python:3.14-alpine", "python:3.13-alpine"},
 }
 
 type AppRuntimeInfo struct {

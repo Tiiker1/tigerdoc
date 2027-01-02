@@ -208,7 +208,7 @@ func TestCreateAutoPullsMissingImage(t *testing.T) {
 
 func TestImportAppZipNodeJS(t *testing.T) {
 	daemon := newCreateMockDaemon(t)
-	daemon.missingImage = "node:20-alpine"
+	daemon.missingImage = "node:26-alpine"
 	appsDir := t.TempDir()
 	ts := startMockDashboard(t, daemon, appsDir)
 
@@ -251,7 +251,7 @@ func TestImportAppZipNodeJS(t *testing.T) {
 	if len(cmd) != 3 || !strings.Contains(cmd[2].(string), "npm start") {
 		t.Fatalf("unexpected cmd: %v", cmd)
 	}
-	if !strings.Contains(strings.Join(daemon.actions, "|"), "pull:node:20-alpine") {
+	if !strings.Contains(strings.Join(daemon.actions, "|"), "pull:node:26-alpine") {
 		t.Fatalf("missing auto-pull: %v", daemon.actions)
 	}
 }
@@ -322,7 +322,7 @@ func managedInspect(id, name, appDir, runtime string) map[string]any {
 		"Id":   id,
 		"Name": "/" + name,
 		"Config": map[string]any{
-			"Image": "node:20-alpine",
+			"Image": "node:26-alpine",
 			"Cmd":   []string{"sh", "-c", "exec npm start"},
 			"Env":   []string{"PATH=/usr/local/bin:/usr/bin", "PORT=3000", "FOO=bar"},
 			"Labels": map[string]string{
@@ -449,10 +449,10 @@ func TestGetAndUpdateAppRuntime(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
-	if !info.Managed || !info.CanManage || info.Runtime != "nodejs" || info.Image != "node:20-alpine" {
+	if !info.Managed || !info.CanManage || info.Runtime != "nodejs" || info.Image != "node:26-alpine" {
 		t.Fatalf("unexpected runtime info: %+v", info)
 	}
-	if len(info.Versions) == 0 || info.Versions[0] != "node:20-alpine" {
+	if len(info.Versions) == 0 || info.Versions[0] != "node:26-alpine" {
 		t.Fatalf("missing version suggestions: %+v", info.Versions)
 	}
 	joinedEnv := strings.Join(info.Env, "|")
