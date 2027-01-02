@@ -59,7 +59,7 @@
           <span class="brand-emblem" aria-hidden="true">
             <svg viewBox="0 0 40 40"><rect width="40" height="40" rx="11" fill="#ff7a1a"/><path d="M11 11h19l-3 5H8zM8 18h19l-3 5H5zM11 25h16l-3 5H8z" fill="#1a1005"/></svg>
           </span>
-          <span class="brand-copy"><strong>TigerDoc</strong><small>Docker console</small></span>
+          <span class="brand-copy"><strong>TigerDoc</strong></span>
         </a>
         <button class="icon-btn sidebar-close" id="sidebarClose" type="button" aria-label="Close navigation">
           <svg class="icon"><use href="#i-x"/></svg>
@@ -86,7 +86,6 @@
           <span class="dot connecting" id="connDot" title="Engine connection"></span>
           <span class="engine-host" id="sideEngineHost">Connecting…</span>
         </div>
-        <div class="engine-sub" id="sideEngineMeta">Docker engine</div>
       </div>
     </aside>
 
@@ -98,7 +97,6 @@
           </button>
           <div class="host-chip" title="Docker daemon connection">
             <span class="dot connecting" id="topConnDot"></span>
-            <span class="host-chip-label">Host</span>
             <strong id="topHostname">connecting…</strong>
             <span class="lan-badge"><svg class="icon"><use href="#i-shield"/></svg>LAN</span>
           </div>
@@ -130,11 +128,16 @@
 
         <div class="page-head">
           <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span>DOCKER WORKSPACE</div>
             <h1 id="pageTitle">Containers</h1>
-            <p class="page-subtitle" id="pageSubtitle">Live inventory and lifecycle controls for your Docker engine.</p>
+            <div class="summary-strip" id="summaryStrip" aria-label="Container summary">
+              <button class="stat-chip active" type="button" data-stat="all" aria-pressed="true"><span class="stat-label">Total</span><span class="stat-val" id="statAll">0</span></button>
+              <button class="stat-chip" type="button" data-stat="running" aria-pressed="false"><span class="state-dot running"></span><span class="stat-label">Running</span><span class="stat-val" id="statRunning">0</span></button>
+              <button class="stat-chip" type="button" data-stat="paused" aria-pressed="false"><span class="state-dot paused"></span><span class="stat-label">Paused</span><span class="stat-val" id="statPaused">0</span></button>
+              <button class="stat-chip" type="button" data-stat="stopped" aria-pressed="false"><span class="state-dot stopped"></span><span class="stat-label">Stopped</span><span class="stat-val" id="statStopped">0</span></button>
+              <button class="stat-chip" type="button" data-stat="apps" aria-pressed="false"><span class="stat-label">My apps</span><span class="stat-val" id="statApps">0</span></button>
+            </div>
           </div>
-          <span class="last-updated" id="lastUpdated">Updating…</span>
+          <span class="last-updated" id="lastUpdated" title="Auto-refreshes every 5 seconds">Updating…</span>
         </div>
 
         <section class="fleet-card" aria-labelledby="pageTitle">
@@ -151,6 +154,11 @@
               <button class="search-clear hidden" id="searchClear" type="button" aria-label="Clear search"><svg class="icon"><use href="#i-x"/></svg></button>
               <kbd class="search-kbd">/</kbd>
             </label>
+            <div class="view-controls" role="group" aria-label="Table display options">
+              <button class="tool-toggle" id="densityBtn" type="button" aria-pressed="false" title="Toggle compact rows">Compact</button>
+              <button class="tool-toggle" id="showImageBtn" type="button" aria-pressed="true" title="Toggle Image column">Image</button>
+              <button class="tool-toggle" id="showPortsBtn" type="button" aria-pressed="true" title="Toggle Ports column">Ports</button>
+            </div>
           </div>
 
           <div class="fleet-body">
@@ -158,10 +166,10 @@
               <table id="containers" class="ctable">
                 <thead>
                   <tr>
-                    <th class="col-name">Container</th>
-                    <th class="col-state">State</th>
-                    <th class="col-img">Image</th>
-                    <th class="col-ports">Ports</th>
+                    <th class="col-name"><button class="th-sort" type="button" data-sort="name">Container <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                    <th class="col-state"><button class="th-sort" type="button" data-sort="state">State <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                    <th class="col-img"><button class="th-sort" type="button" data-sort="image">Image <span class="sort-arrow" aria-hidden="true"></span></button></th>
+                    <th class="col-ports"><button class="th-sort" type="button" data-sort="ports">Ports <span class="sort-arrow" aria-hidden="true"></span></button></th>
                     <th class="col-actions"><span class="sr-only">Actions</span></th>
                   </tr>
                 </thead>
@@ -183,13 +191,12 @@
           </div>
           <div class="fleet-footer">
             <span id="count">0 containers</span>
-            <span class="fleet-hint">Click a container for details · <kbd>/</kbd> to search</span>
+            <span class="fleet-refresh" id="fleetRefresh">Auto-refresh 5s</span>
           </div>
         </section>
 
         <footer class="page-foot">
           <span class="foot-security"><svg class="icon"><use href="#i-shield"/></svg>LAN-only access · Direct Docker socket control</span>
-          <span id="footEngineInfo">TigerDoc · Single binary · No CDN assets</span>
         </footer>
       </main>
     </div>
@@ -199,12 +206,17 @@
   <aside class="drawer hidden" id="logModal" role="dialog" aria-modal="true" aria-labelledby="logTitle" tabindex="-1">
     <div class="drawer-head">
       <div class="drawer-title-wrap">
-        <div class="drawer-badges"><span class="badge running" id="drawerStateBadge">running</span><span class="drawer-project hidden" id="drawerProject"></span></div>
+        <div class="drawer-badges">
+          <span class="badge running" id="drawerStateBadge">running</span>
+          <span class="drawer-status-line" id="drawerStatusLine"></span>
+          <span class="drawer-project hidden" id="drawerProject"></span>
+        </div>
         <h2 id="logTitle">container</h2>
         <div class="drawer-subline">
           <button class="mono-copy" id="drawerIdCopy" type="button" title="Copy container ID"><span id="drawerShortId">—</span><svg class="icon"><use href="#i-copy"/></svg></button>
           <span class="sep">·</span>
-          <span class="drawer-image" id="drawerImage">—</span>
+          <button class="mono-copy" id="drawerImageCopy" type="button" title="Copy image"><span class="drawer-image" id="drawerImage">—</span><svg class="icon"><use href="#i-copy"/></svg></button>
+          <a class="drawer-open-link hidden" id="drawerOpenLink" href="#" target="_blank" rel="noopener noreferrer" title="Open app in browser"><svg class="icon"><use href="#i-arrow-up-right"/></svg>Open</a>
         </div>
       </div>
       <div class="drawer-head-actions">
@@ -230,12 +242,13 @@
       <div class="runtime-content">
         <div class="runtime-head">
           <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span>RUNTIME CONTROLS</div>
             <h3 id="runtimeTitle">Node.js</h3>
             <p class="modal-sub" id="runtimeMeta"></p>
           </div>
           <button class="btn btn-sm" id="runtimeReload" type="button">Reload</button>
         </div>
+        <div class="runtime-summary" id="runtimeSummary"></div>
+        <div class="runtime-dirty hidden" id="runtimeDirty" role="status">Unsaved changes</div>
         <div class="modal-error hidden" id="runtimeError" role="alert"></div>
         <label class="field"><span>Runtime version</span>
           <select id="runtimeVersion" class="sel input"></select>
@@ -250,9 +263,9 @@
           <textarea id="runtimeEnv" class="input textarea" rows="4" spellcheck="false"></textarea>
         </label>
         <label class="toggle-chip"><input type="checkbox" id="runtimeReinstall"><span>Reinstall dependencies on start</span></label>
-        <div class="modal-note">Saving recreates the container with the same name, port and app folder — your app files are kept. Dependencies are installed from <code>package.json</code> or <code>requirements.txt</code>.</div>
+        <div class="modal-note">App files are kept; only the container is recreated.</div>
         <div class="modal-actions">
-          <button type="button" class="btn" id="runtimeReinstallBtn">Reinstall dependencies &amp; restart</button>
+          <button type="button" class="btn" id="runtimeReinstallBtn">Reinstall &amp; restart</button>
           <button type="button" class="btn btn-accent" id="runtimeSave">Save &amp; restart</button>
         </div>
       </div>
@@ -263,6 +276,11 @@
         <button class="log-status" id="logStatusPill" type="button" title="Click to reconnect log stream">
           <span class="dot connecting" id="liveDot"></span><span id="logStatusText">Connecting…</span>
         </button>
+        <label class="log-filter" for="logFilter">
+          <svg class="icon"><use href="#i-search"/></svg>
+          <input id="logFilter" type="search" placeholder="Filter lines…" autocomplete="off" spellcheck="false" aria-label="Filter log lines">
+          <span class="log-match-count hidden" id="logMatchCount"></span>
+        </label>
         <div class="log-options">
           <label class="log-select-label">Tail
             <select id="logTail" class="sel" aria-label="Log tail">
@@ -275,6 +293,7 @@
           <label class="toggle-chip"><input type="checkbox" id="logFollow" checked><span>Follow</span></label>
           <label class="toggle-chip"><input type="checkbox" id="logTs"><span>Timestamps</span></label>
           <label class="toggle-chip"><input type="checkbox" id="logWrap" checked><span>Wrap</span></label>
+          <button class="icon-btn icon-btn-sm" id="logClear" type="button" title="Clear logs" aria-label="Clear logs"><svg class="icon"><use href="#i-trash"/></svg></button>
           <button class="icon-btn icon-btn-sm" id="logCopy" type="button" title="Copy logs" aria-label="Copy logs"><svg class="icon"><use href="#i-copy"/></svg></button>
         </div>
       </div>
@@ -282,6 +301,7 @@
       <div class="log-stage">
         <div class="log-wrap" id="logScroll"><pre id="logOutput"></pre></div>
         <div class="log-empty-overlay hidden" id="logEmptyOverlay">Waiting for log output…</div>
+        <button class="log-jump hidden" id="logJump" type="button">Jump to latest</button>
       </div>
 
       <div class="log-footer">
@@ -299,9 +319,7 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <div class="eyebrow"><span class="eyebrow-dot"></span>ADD APP</div>
           <h2 id="addAppTitle">Add an app</h2>
-          <p class="modal-sub">Import your app files or run an existing Docker image — no commands needed.</p>
         </div>
         <button class="icon-btn" id="addAppClose" type="button" aria-label="Close add app dialog"><svg class="icon"><use href="#i-x"/></svg></button>
       </div>
@@ -316,9 +334,10 @@
           <label class="dropzone" id="addAppDropzone" for="addAppFiles">
             <svg class="icon"><use href="#i-upload"/></svg>
             <strong id="addAppFileLabel">Choose a .zip or app files</strong>
-            <span>or drag &amp; drop here · <code>package.json</code>, <code>requirements.txt</code> or <code>index.html</code></span>
+            <span>or drag &amp; drop here</span>
             <input id="addAppFiles" type="file" multiple hidden>
           </label>
+          <div class="file-list hidden" id="addAppFileList" aria-label="Selected files"></div>
           <div class="add-app-divider"><span>or use a folder already on this server</span></div>
           <div class="field-grid">
             <label class="field"><span>Server folder path</span>
@@ -369,7 +388,7 @@
           </div>
         </details>
 
-        <div class="modal-note" id="addAppNote">Imported files stay on the server and are mounted into the container, so you can edit them anytime. Missing images are pulled automatically. You can change the runtime or delete the app later from its details.</div>
+        <div class="modal-note" id="addAppNote">Files stay on the server and are mounted into the container. Missing images pull automatically.</div>
         <div class="modal-error hidden" id="addAppError" role="alert"></div>
         <div class="modal-actions">
           <button type="button" class="btn" id="addAppCancel">Cancel</button>
@@ -384,17 +403,16 @@
     <div class="modal-card modal-card-sm">
       <div class="modal-head">
         <div>
-          <div class="eyebrow danger-eyebrow"><span class="eyebrow-dot"></span>DELETE APP</div>
           <h2 id="deleteAppTitle">Delete app</h2>
-          <p class="modal-sub" id="deleteAppSub">This permanently removes the container.</p>
         </div>
         <button class="icon-btn" id="deleteAppClose" type="button" aria-label="Close delete dialog"><svg class="icon"><use href="#i-x"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="delete-target" id="deleteAppTarget"></div>
-        <label class="toggle-chip hidden" id="deleteAppFilesRow"><input type="checkbox" id="deleteAppFiles"><span>Also delete imported app files</span></label>
-        <div class="modal-note" id="deleteAppNote">The container will be removed. Imported app files are kept unless you opt in above.</div>
-        <label class="toggle-chip"><input type="checkbox" id="deleteAppForce"><span>Force remove (skip graceful stop)</span></label>
+        <div class="delete-path hidden" id="deleteAppPath"></div>
+        <label class="toggle-chip delete-files-toggle hidden" id="deleteAppFilesRow"><input type="checkbox" id="deleteAppFiles"><span>Also delete app files</span></label>
+        <div class="modal-note" id="deleteAppNote">Container only; app files are kept.</div>
+        <label class="toggle-chip"><input type="checkbox" id="deleteAppForce"><span>Force remove</span></label>
         <div class="modal-error hidden" id="deleteAppError" role="alert"></div>
         <div class="modal-actions">
           <button type="button" class="btn" id="deleteAppCancel">Cancel</button>
@@ -404,6 +422,7 @@
     </div>
   </div>
 
+  <div id="liveAnnouncer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
   <div id="toast" class="toast-region" aria-live="polite" aria-atomic="false"></div>
 
   <script src="app.js"></script>

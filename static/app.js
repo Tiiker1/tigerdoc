@@ -12,6 +12,11 @@
     filter: "",
     stateFilter: "all",
     projectFilter: "",
+    myAppsFilter: false,
+    sort: { key: "name", dir: "asc" },
+    density: "comfortable",
+    showImage: true,
+    showPorts: true,
     selectedId: null,
     selectedRow: null,
     initialLoaded: false,
@@ -36,8 +41,29 @@
       tail: "500",
       timestamps: false,
       wrap: true,
+      filter: "",
+      matchCount: 0,
+      nearBottom: true,
     },
   };
+
+  const modalFocus = { active: null, returnTo: null };
+
+  function readPref(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw == null ? fallback : JSON.parse(raw);
+    } catch (_) { return fallback; }
+  }
+  function writePref(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
+  }
+  function announce(message) {
+    const node = $("liveAnnouncer");
+    if (!node || !message) return;
+    node.textContent = "";
+    requestAnimationFrame(() => { node.textContent = String(message); });
+  }
 
   /* ---------- helpers ---------- */
 
@@ -137,6 +163,7 @@
     const close = btn("toast-close", null, "Dismiss", () => t.remove(), "x");
     t.appendChild(close);
     region.appendChild(t);
+    announce(message);
     setTimeout(() => { if (t.isConnected) t.remove(); }, kind === "err" ? 8000 : 4500);
     while (region.children.length > 4) region.firstElementChild.remove();
   }
@@ -216,11 +243,6 @@
     const host = info.hostname || "local";
     $("sideEngineHost").textContent = host;
     $("topHostname").textContent = host;
-    const bits = [info.serverVersion ? "Engine " + info.serverVersion : "Docker engine"];
-    if (info.apiVersion) bits.push("API " + info.apiVersion);
-    const meta = bits.join(" · ");
-    $("sideEngineMeta").textContent = meta;
-    $("footEngineInfo").textContent = "TigerDoc · " + meta;
   }
 
   async function runAction(id, action) {
@@ -245,8 +267,13 @@
 
   /* ---------- filters & rendering ---------- */
 
+  function isMyApp(c) {
+    return (c && c.labels || {})["tigerdoc.managed"] === "1";
+  }
+
   function matches(c) {
     if (state.projectFilter && projectOf(c) !== state.projectFilter) return false;
+    if (state.myAppsFilter && !isMyApp(c)) return false;
     const g = stateGroup(c.state);
     if (state.stateFilter !== "all" && g !== state.stateFilter) return false;
     const q = state.filter.trim().toLowerCase();
@@ -259,14 +286,26 @@
   }
 
   function visibleRows() {
-    return state.rows.filter(matches);
+    const rows = state.rows.filter(matches);
+    const { key, dir } = state.sort;
+    const mult = dir === "asc" ? 1 : -1;
+    const valueOf = (c) => {
+      if (key === "ports") return (c.ports || []).join(" ");
+      if (key === "state") return stateGroup(c.state) + " " + String(c.state || "");
+      return String(c[key] || "");
+    };
+    return rows.sort((a, b) => {
+      const cmp = valueOf(a).localeCompare(valueOf(b), undefined, { numeric: true, sensitivity: "base" });
+      return cmp ? cmp * mult : String(a.id || "").localeCompare(String(b.id || ""));
+    });
   }
 
   function counts() {
-    const out = { all: state.rows.length, running: 0, paused: 0, stopped: 0 };
+    const out = { all: state.rows.length, running: 0, paused: 0, stopped: 0, apps: 0 };
     for (const c of state.rows) {
       const g = stateGroup(c.state);
       if (g in out) out[g]++;
+      if (isMyApp(c)) out.apps++;
     }
     return out;
   }
@@ -277,27 +316,60 @@
       $("sideCount" + key.charAt(0).toUpperCase() + key.slice(1)).textContent = String(c[key]);
       const segCount = document.querySelector('[data-count-for="' + key + '"]');
       if (segCount) segCount.textContent = String(c[key]);
+      const stat = $("stat" + key.charAt(0).toUpperCase() + key.slice(1));
+      if (stat) stat.textContent = String(c[key]);
     }
+    $("statApps").textContent = String(c.apps);
     document.querySelectorAll("[data-state-filter]").forEach((b) => {
       const active = b.dataset.stateFilter === state.stateFilter && !state.projectFilter;
       b.classList.toggle("active", active);
     });
     document.querySelectorAll("[data-state]").forEach((b) => {
-      const active = b.dataset.state === state.stateFilter;
+      const active = b.dataset.state === state.stateFilter && !state.myAppsFilter;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+    document.querySelectorAll("[data-stat]").forEach((b) => {
+      const active = b.dataset.stat === "apps" ? state.myAppsFilter : !state.myAppsFilter && state.stateFilter === b.dataset.stat;
       b.classList.toggle("active", active);
       b.setAttribute("aria-pressed", String(active));
     });
     $("pageTitle").textContent = state.projectFilter ? state.projectFilter : "Containers";
-    $("pageSubtitle").textContent = state.projectFilter
-      ? "Containers belonging to this Compose project."
-      : "Live inventory and lifecycle controls for your Docker engine.";
     $("lastUpdated").textContent = state.lastError ? "Connection lost" : "Updated " + formatTime(Date.now());
     $("lastUpdated").classList.toggle("stale", !!state.lastError);
+    $("fleetRefresh").textContent = state.lastError ? "Retrying…" : "Auto-refresh 5s";
 
+    renderSortIndicators();
+    renderViewControls();
     renderComposeNav();
     renderSearch();
     renderTable();
     if (state.drawer.open) renderDrawer();
+  }
+
+  function renderSortIndicators() {
+    document.querySelectorAll("[data-sort]").forEach((b) => {
+      const active = b.dataset.sort === state.sort.key;
+      const th = b.closest("th");
+      if (th) {
+        if (active) th.setAttribute("aria-sort", state.sort.dir === "asc" ? "ascending" : "descending");
+        else th.removeAttribute("aria-sort");
+      }
+      const arrow = b.querySelector(".sort-arrow");
+      if (arrow) arrow.textContent = active ? (state.sort.dir === "asc" ? "↑" : "↓") : "";
+      b.title = active ? "Sorted by " + state.sort.key + " (" + state.sort.dir + ")" : "Sort by " + b.dataset.sort;
+    });
+  }
+
+  function renderViewControls() {
+    const table = $("containers");
+    table.classList.toggle("compact", state.density === "compact");
+    table.classList.toggle("hide-img", !state.showImage);
+    table.classList.toggle("hide-ports", !state.showPorts);
+    $("densityBtn").setAttribute("aria-pressed", String(state.density === "compact"));
+    $("densityBtn").title = state.density === "compact" ? "Switch to comfortable rows" : "Toggle compact rows";
+    $("showImageBtn").setAttribute("aria-pressed", String(state.showImage));
+    $("showPortsBtn").setAttribute("aria-pressed", String(state.showPorts));
   }
 
   function renderComposeNav() {
@@ -358,6 +430,7 @@
     if (!el) return;
     el.textContent = msg || "";
     el.classList.toggle("hidden", !msg);
+    if (msg) announce(msg);
   }
   function splitCommand(str) {
     const out = []; let cur = "", quote = null;
@@ -387,8 +460,8 @@
     $("addAppImportPanel").classList.toggle("hidden", mode !== "import");
     $("addAppImagePanel").classList.toggle("hidden", mode !== "image");
     $("addAppNote").textContent = mode === "import"
-      ? "Imported files stay on the server and are mounted into the container, so you can edit them anytime. You can change the runtime or delete the app later from its details."
-      : "Runs any local or registry image. Missing images are pulled automatically. You can delete the app later from its details.";
+      ? "Files stay on the server and are mounted into the container. Missing images pull automatically."
+      : "Missing images pull automatically.";
     setAddAppError("");
     updateAddAppUI();
   }
@@ -421,9 +494,23 @@
   function updateAddAppFiles(files) {
     addAppState.files = Array.from(files || []);
     const label = $("addAppFileLabel");
+    const list = $("addAppFileList");
     if (!addAppState.files.length) label.textContent = "Choose a .zip or app files";
     else if (addAppState.files.length === 1) label.textContent = "Selected: " + addAppState.files[0].name;
     else label.textContent = "Selected: " + addAppState.files.length + " files";
+    if (list) {
+      list.innerHTML = "";
+      addAppState.files.forEach((f, idx) => {
+        const chip = el("span", "file-chip");
+        chip.appendChild(el("span", null, fileRelativePath(f)));
+        const remove = btn("file-remove", null, "Remove " + f.name, () => {
+          updateAddAppFiles(addAppState.files.filter((_, i) => i !== idx));
+        }, "x");
+        chip.appendChild(remove);
+        list.appendChild(chip);
+      });
+      list.classList.toggle("hidden", !addAppState.files.length);
+    }
     if (addAppState.files.length && !$("addAppName").value.trim()) {
       const guessed = suggestedAppName(fileRelativePath(addAppState.files[0]).split("/")[0]);
       if (guessed) {
@@ -512,14 +599,12 @@
     addAppState.autoPort = true;
     setAddAppMode("import");
     back.classList.remove("hidden");
-    modal.classList.remove("hidden");
-    document.body.classList.add("modal-open");
+    openModal(modal, $("addAppClose"));
     loadAddAppImages();
   }
   function closeAddApp() {
     $("addAppBackdrop")?.classList.add("hidden");
-    $("addAppModal")?.classList.add("hidden");
-    document.body.classList.remove("modal-open");
+    closeModal($("addAppModal"));
     setAddAppError("");
     if ($("addAppSubmit")) { $("addAppSubmit").disabled = false; $("addAppSubmit").textContent = "Add app"; }
   }
@@ -581,12 +666,13 @@
      Delete a container (optionally its imported app files) and manage the
      Node.js/Python runtime of apps added through TigerDoc. */
   const deleteAppState = { id: null, name: "", appDir: "", managed: false };
-  const runtimeState = { loadedFor: "" };
+  const runtimeState = { loadedFor: "", baseline: null };
 
   function setDeleteAppError(msg) {
     const el = $("deleteAppError");
     el.textContent = msg || "";
     el.classList.toggle("hidden", !msg);
+    if (msg) announce(msg);
   }
   function openDeleteApp(c) {
     if (!c) return;
@@ -595,31 +681,24 @@
     deleteAppState.name = c.name;
     deleteAppState.appDir = labels["tigerdoc.appdir"] || "";
     deleteAppState.managed = labels["tigerdoc.managed"] === "1";
-    const running = ["running", "paused", "restarting"].includes(String(c.state || "").toLowerCase());
-    $("deleteAppSub").textContent = running
-      ? "This permanently removes the container. It will be stopped first."
-      : "This permanently removes the container.";
     const target = $("deleteAppTarget");
     target.innerHTML = "";
     target.appendChild(icon("trash"));
     target.appendChild(el("strong", null, c.name + " (" + String(c.id).slice(0, 12) + ")"));
     const canDeleteFiles = deleteAppState.managed && !!deleteAppState.appDir;
+    $("deleteAppPath").textContent = "App folder: " + deleteAppState.appDir;
+    $("deleteAppPath").classList.toggle("hidden", !canDeleteFiles);
     $("deleteAppFilesRow").classList.toggle("hidden", !canDeleteFiles);
     $("deleteAppFiles").checked = false;
     $("deleteAppForce").checked = false;
-    $("deleteAppNote").textContent = canDeleteFiles
-      ? "App files at " + deleteAppState.appDir + " are kept by default. Check the box above to delete them too; only folders inside the app directory can be removed."
-      : "The container will be removed. No TigerDoc-managed app files are attached to it.";
+    $("deleteAppNote").textContent = canDeleteFiles ? "Container only; app files are kept." : "Container only; no app files attached.";
     setDeleteAppError("");
     $("deleteAppBackdrop").classList.remove("hidden");
-    $("deleteAppModal").classList.remove("hidden");
-    document.body.classList.add("modal-open");
-    $("deleteAppCancel").focus();
+    openModal($("deleteAppModal"), $("deleteAppCancel"));
   }
   function closeDeleteApp() {
     $("deleteAppBackdrop")?.classList.add("hidden");
-    $("deleteAppModal")?.classList.add("hidden");
-    if ($("addAppModal")?.classList.contains("hidden")) document.body.classList.remove("modal-open");
+    closeModal($("deleteAppModal"));
     setDeleteAppError("");
   }
   async function confirmDeleteApp() {
@@ -658,9 +737,57 @@
     const el = $("runtimeError");
     el.textContent = msg || "";
     el.classList.toggle("hidden", !msg);
+    if (msg) announce(msg);
   }
   function commandToString(cmd) {
     return (Array.isArray(cmd) ? cmd : []).map((a) => /\s|['"]/.test(a) ? "'" + String(a).replace(/'/g, "'\\''") + "'" : String(a)).join(" ");
+  }
+  function friendlyRuntimeLabel(tag) {
+    const node = /^node:(\d+)/.exec(tag);
+    if (node) return "Node " + node[1] + " LTS";
+    const py = /^python:(\d+(?:\.\d+)?)/.exec(tag);
+    if (py) return "Python " + py[1];
+    return tag;
+  }
+  function runtimeSelectedImage() {
+    const ver = $("runtimeVersion").value;
+    return ver === "__custom__" ? $("runtimeCustomImage").value.trim() : ver;
+  }
+  function runtimeEnvError() {
+    const env = $("runtimeEnv").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    for (const e of env) {
+      if (!e.includes("=") || e.startsWith("=")) return "Invalid env var: " + e + " (expected KEY=VALUE)";
+    }
+    return "";
+  }
+  function renderRuntimeSummary() {
+    const host = $("runtimeSummary");
+    if (!host) return;
+    const b = runtimeState.baseline || {};
+    const envCount = (b.env || []).length;
+    const rows = [
+      ["Current", b.image || "—"],
+      ["Command", commandToString(b.cmd) || "auto"],
+      ["Env", envCount ? plural(envCount, "var") : "none"],
+    ];
+    host.innerHTML = "";
+    for (const [k, v] of rows) {
+      const row = el("div", "runtime-row");
+      row.appendChild(el("span", "runtime-key", k));
+      row.appendChild(el("span", "runtime-val", v));
+      host.appendChild(row);
+    }
+  }
+  function updateRuntimeDirty() {
+    const dirtyEl = $("runtimeDirty");
+    if (!dirtyEl) return;
+    const b = runtimeState.baseline;
+    if (!b) { dirtyEl.classList.add("hidden"); return; }
+    const env = $("runtimeEnv").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+    const dirty = runtimeSelectedImage() !== b.image
+      || $("runtimeCommand").value.trim() !== commandToString(b.cmd)
+      || env.join("\n") !== (b.env || []).join("\n");
+    dirtyEl.classList.toggle("hidden", !dirty);
   }
   async function loadRuntimeInfo(c, force) {
     if (!c) return;
@@ -670,14 +797,16 @@
     try {
       const info = await api("/api/apps/" + encodeURIComponent(c.id) + "/runtime");
       runtimeState.loadedFor = key;
+      runtimeState.baseline = { image: info.image || "", cmd: info.cmd || [], env: info.env || [] };
       const title = info.runtime === "nodejs" ? "Node.js" : info.runtime === "python" ? "Python" : "Runtime";
       $("runtimeTitle").textContent = title + " settings";
-      $("runtimeMeta").textContent = [info.image, info.appDir].filter(Boolean).join(" · ");
+      $("runtimeMeta").textContent = info.appDir || "";
       const sel = $("runtimeVersion");
       sel.innerHTML = "";
       for (const v of info.versions || []) {
-        const o = el("option", null, v);
+        const o = el("option", null, friendlyRuntimeLabel(v));
         o.value = v;
+        o.title = v;
         sel.appendChild(o);
       }
       const custom = el("option", null, "Custom image…");
@@ -694,20 +823,20 @@
       $("runtimeCommand").value = commandToString(info.cmd);
       $("runtimeEnv").value = (info.env || []).join("\n");
       $("runtimeReinstall").checked = false;
+      renderRuntimeSummary();
+      updateRuntimeDirty();
     } catch (err) {
       setRuntimeError(err.message || "Could not load runtime settings");
     }
   }
   function collectRuntimePayload(reinstallOverride) {
-    const ver = $("runtimeVersion").value;
-    const image = ver === "__custom__" ? $("runtimeCustomImage").value.trim() : ver;
+    const image = runtimeSelectedImage();
     if (!image) throw new Error("Choose a runtime image.");
     const cmdRaw = $("runtimeCommand").value.trim();
     const cmd = cmdRaw ? splitCommand(cmdRaw) : [];
     const env = $("runtimeEnv").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    for (const e of env) {
-      if (!e.includes("=") || e.startsWith("=")) throw new Error("Invalid env var: " + e + " (expected KEY=VALUE)");
-    }
+    const envErr = runtimeEnvError();
+    if (envErr) throw new Error(envErr);
     const payload = { image, env, reinstall: reinstallOverride != null ? reinstallOverride : $("runtimeReinstall").checked, start: true };
     if (cmd.length) payload.cmd = cmd;
     return payload;
@@ -726,6 +855,8 @@
         body: JSON.stringify(payload),
       });
       runtimeState.loadedFor = "";
+      runtimeState.baseline = null;
+      updateRuntimeDirty();
       toast(payload.reinstall ? "Dependencies reinstalled and app restarted" : "Runtime updated: " + payload.image, "success");
       await loadContainers();
       const newId = (data && data.id) ? String(data.id).slice(0, 12) : c.id;
@@ -744,7 +875,7 @@
     $("tableWrap").classList.toggle("hidden", !state.initialLoaded || rows.length === 0);
     $("empty").classList.toggle("hidden", !state.initialLoaded || rows.length > 0);
     if (!state.initialLoaded || rows.length === 0) {
-      const filtering = !!(state.filter.trim() || state.stateFilter !== "all" || state.projectFilter);
+      const filtering = !!(state.filter.trim() || state.stateFilter !== "all" || state.projectFilter || state.myAppsFilter);
       $("emptyTitle").textContent = state.lastError ? "Cannot reach Docker" : filtering ? "No matching containers" : "No containers on this engine";
       $("emptyText").textContent = state.lastError
         ? state.lastError
@@ -756,6 +887,8 @@
 
     const key = JSON.stringify({
       filter: state.filter, sf: state.stateFilter, pf: state.projectFilter,
+      myApps: state.myAppsFilter, sort: state.sort, density: state.density,
+      cols: [state.showImage, state.showPorts],
       busy: state.busyId + ":" + state.busyAction, sel: state.selectedId,
       rows: rows.map((r) => [r.id, r.state, r.status, r.name, r.image, r.ports, r.labels]),
     });
@@ -892,6 +1025,18 @@
     return { ip, publicPort, privatePort, type };
   }
 
+  function portOpenUrl(p) {
+    if (!p.publicPort || (p.type && p.type.toLowerCase() !== "tcp")) return "";
+    let host = p.ip;
+    if (!host || host === "0.0.0.0" || host === "::" || host === "[::]") {
+      host = (state.engine && state.engine.hostname) || "";
+    }
+    if (!host || host === "local") host = location.hostname;
+    if (!host) return "";
+    if (host.includes(":") && !host.startsWith("[")) host = "[" + host + "]";
+    return "http://" + host + ":" + p.publicPort;
+  }
+
   function buildPortChip(raw) {
     const p = parsePort(raw);
     const row = el("span", "port-row");
@@ -901,13 +1046,13 @@
     }
     row.appendChild(el("span", "port-chip", p.privatePort || "—"));
     if (p.type) row.appendChild(el("span", "port-proto", "/" + p.type.toLowerCase()));
-    if (p.publicPort && p.ip && p.ip !== "::" && p.ip !== "0.0.0.0" && p.ip !== "[::]") {
-      const host = p.ip.includes(":") ? "[" + p.ip + "]" : p.ip;
+    const url = portOpenUrl(p);
+    if (url) {
       const open = el("a", "port-open");
-      open.href = "http://" + host + ":" + p.publicPort;
+      open.href = url;
       open.target = "_blank";
       open.rel = "noopener noreferrer";
-      open.title = "Open " + open.href;
+      open.title = "Open " + url;
       open.appendChild(icon("arrow-up-right"));
       open.addEventListener("click", (e) => e.stopPropagation());
       row.appendChild(open);
@@ -1015,8 +1160,10 @@
       $("logTitle").textContent = "Container";
       $("drawerStateBadge").textContent = "missing";
       $("drawerStateBadge").className = "badge exited";
+      $("drawerStatusLine").textContent = "";
       $("drawerShortId").textContent = (state.selectedId || "—").slice(0, 12);
       $("drawerImage").textContent = "—";
+      $("drawerOpenLink").classList.add("hidden");
       $("drawerProject").classList.add("hidden");
       $("drawerLifecycle").innerHTML = "";
       $("overviewContent").textContent = "This container is no longer listed on the Docker engine.";
@@ -1025,8 +1172,18 @@
     $("logTitle").textContent = c.name;
     $("drawerStateBadge").textContent = c.state;
     $("drawerStateBadge").className = badgeClass(c);
+    $("drawerStatusLine").textContent = c.status || "";
     $("drawerShortId").textContent = c.id.slice(0, 12);
     $("drawerImage").textContent = c.image || "—";
+    const portUrls = (c.ports || []).map((p) => portOpenUrl(parsePort(p))).filter(Boolean);
+    const openLink = $("drawerOpenLink");
+    if (portUrls.length) {
+      openLink.href = portUrls[0];
+      openLink.title = "Open " + portUrls[0];
+      openLink.classList.remove("hidden");
+    } else {
+      openLink.classList.add("hidden");
+    }
     const project = projectOf(c);
     $("drawerProject").textContent = project;
     $("drawerProject").classList.toggle("hidden", !project);
@@ -1037,7 +1194,9 @@
     $("runtimeTab").classList.toggle("hidden", !canRuntime);
     if (!canRuntime && state.drawer.tab === "runtime") state.drawer.tab = "overview";
     $("runtimeTab").textContent = (c.labels || {})["tigerdoc.runtime"] === "python" ? "Python" : "Node.js";
-    $("runtimeMeta").textContent = [c.image, (c.labels || {})["tigerdoc.appdir"]].filter(Boolean).join(" · ");
+    $("runtimeMeta").textContent = (c.labels || {})["tigerdoc.appdir"] || "";
+    renderRuntimeSummary();
+    updateRuntimeDirty();
 
     $("overviewTab").classList.toggle("active", state.drawer.tab === "overview");
     $("overviewTab").setAttribute("aria-selected", String(state.drawer.tab === "overview"));
@@ -1086,16 +1245,26 @@
     infoCard.appendChild(el("div", "ov-card-head", "Container"));
     const infoBody = el("div", "ov-card-body");
     const table = el("table", "kv-table");
-    const kv = (k, v) => {
+    const kv = (k, v, copyable) => {
       const tr = el("tr");
       tr.appendChild(el("td", "k", k));
-      tr.appendChild(el("td", "v", v == null || v === "" ? "—" : String(v)));
+      const td = el("td", "v");
+      const text = v == null || v === "" ? "—" : String(v);
+      if (copyable && text !== "—") {
+        const wrap = el("span", "kv-value-wrap");
+        wrap.appendChild(el("span", null, text));
+        wrap.appendChild(btn("kv-copy", null, "Copy " + k, () => copyText(text, k + " copied"), "copy"));
+        td.appendChild(wrap);
+      } else {
+        td.textContent = text;
+      }
+      tr.appendChild(td);
       table.appendChild(tr);
     };
     kv("ID", c.id);
     kv("State", c.state + (c.status ? " (" + c.status + ")" : ""));
-    kv("Image", c.image);
-    kv("Command", c.command);
+    kv("Image", c.image, true);
+    kv("Command", c.command, true);
     kv("Created", c.created);
     infoBody.appendChild(table);
     infoCard.appendChild(infoBody);
@@ -1212,7 +1381,9 @@
   }
 
   function buildLogLine(entry) {
-    const line = el("span", "line" + (entry.kind === "sys" ? " sys" : entry.kind === "err" ? " err" : ""));
+    const looksErr = entry.kind === "err"
+      || (entry.kind === "log" && /\b(error|failed|fatal|exception)\b/i.test(entry.text));
+    const line = el("span", "line" + (entry.kind === "sys" ? " sys" : looksErr ? " err" : ""));
     let text = entry.text;
     if (state.drawer.timestamps && entry.kind === "log" && /^\d{4}-\d{2}-\d{2}T/.test(text)) {
       const sp = text.indexOf(" ");
@@ -1232,8 +1403,13 @@
 
   function updateLogFooter() {
     const L = state.drawer;
+    const q = L.filter.trim().toLowerCase();
     $("logLineCount").textContent = plural(L.entries.length, "line");
     $("logTrimNotice").textContent = L.trimmed ? "(" + L.trimmed + " older lines trimmed)" : "";
+    const match = $("logMatchCount");
+    match.textContent = q ? L.matchCount + "/" + L.entries.length : "";
+    match.classList.toggle("hidden", !q);
+    $("logJump").classList.toggle("hidden", L.nearBottom || !L.entries.length);
     const live = !!L.ws && L.ws.readyState === WebSocket.OPEN;
     $("tabLiveDot").classList.toggle("hidden", !(live && L.follow));
     const pill = $("logStatusPill");
@@ -1244,6 +1420,21 @@
       L.status === "error" ? "Disconnected · click to retry" :
       L.status === "done" ? "Stream ended" : "Connecting…";
     updateLogEmptyOverlay();
+  }
+
+  function applyLogFilter() {
+    const L = state.drawer;
+    const q = L.filter.trim().toLowerCase();
+    let hits = 0;
+    for (const line of $("logOutput").children) {
+      const hit = !q || line.textContent.toLowerCase().includes(q);
+      line.classList.toggle("filter-hit", !!q && hit);
+      line.classList.toggle("filter-out", !hit);
+      if (hit) hits++;
+    }
+    L.matchCount = hits;
+    updateLogFooter();
+    if (L.follow && L.nearBottom) $("logScroll").scrollTop = $("logScroll").scrollHeight;
   }
 
   function updateLogControls() {
@@ -1259,6 +1450,7 @@
     L.buf = "";
     L.entries = [];
     L.trimmed = 0;
+    L.matchCount = 0;
     $("logOutput").innerHTML = "";
     updateLogFooter();
   }
@@ -1271,20 +1463,27 @@
   function appendLogEntry(text, kind) {
     const L = state.drawer;
     const out = $("logOutput");
-    if (L.entries.length >= MAX_LOG_LINES) {
-      L.trimmed++;
-      if (out.firstChild) out.removeChild(out.firstChild);
-      L.entries.shift();
-    }
-    const entry = { text: String(text), kind: kind || "log" };
-    L.entries.push(entry);
-    out.appendChild(buildLogLine(entry));
-    while (out.textContent.length > MAX_LOG_CHARS && out.firstChild) {
+    const dropOldest = () => {
+      if (!out.firstChild) return;
+      if (out.firstChild.classList.contains("filter-hit")) L.matchCount--;
       out.removeChild(out.firstChild);
       L.entries.shift();
       L.trimmed++;
+    };
+    while (L.entries.length >= MAX_LOG_LINES) dropOldest();
+    const entry = { text: String(text), kind: kind || "log" };
+    L.entries.push(entry);
+    const line = buildLogLine(entry);
+    const q = L.filter.trim().toLowerCase();
+    const hit = !q || entry.text.toLowerCase().includes(q);
+    if (q) {
+      line.classList.toggle("filter-hit", hit);
+      line.classList.toggle("filter-out", !hit);
+      if (hit) L.matchCount++;
     }
-    if (L.follow) {
+    out.appendChild(line);
+    while (out.textContent.length > MAX_LOG_CHARS && out.firstChild) dropOldest();
+    if (L.follow && L.nearBottom) {
       const sc = $("logScroll");
       sc.scrollTop = sc.scrollHeight;
     }
@@ -1380,8 +1579,12 @@
   }
 
   function getDrawerFocusables() {
-    const drawer = $("logModal");
-    return Array.from(drawer.querySelectorAll("button, input, select, a[href], [tabindex]")).filter((el) => {
+    return focusablesIn($("logModal"));
+  }
+
+  function focusablesIn(root) {
+    if (!root) return [];
+    return Array.from(root.querySelectorAll("button, input, select, textarea, a[href], summary, [tabindex]")).filter((el) => {
       if (el.disabled || el.closest(".hidden")) return false;
       if (el.tabIndex < 0) return false;
       if (el.getAttribute("aria-hidden") === "true") return false;
@@ -1392,21 +1595,51 @@
     });
   }
 
-  function trapDrawerFocus(e) {
-    const drawer = $("logModal");
-    if (drawer.classList.contains("hidden")) return;
-    const focusables = getDrawerFocusables();
-    if (!focusables.length) { e.preventDefault(); drawer.focus(); return; }
+  function trapFocus(e, root) {
+    if (!root || root.classList.contains("hidden")) return;
+    const focusables = focusablesIn(root);
+    if (!focusables.length) { e.preventDefault(); root.focus(); return; }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
     const active = document.activeElement;
-    const outside = !active || active === document.body || active === drawer || !drawer.contains(active);
+    const outside = !active || active === document.body || active === root || !root.contains(active);
     if (e.shiftKey && (active === first || outside)) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && (active === last || outside)) {
       e.preventDefault();
       first.focus();
+    }
+  }
+
+  function trapDrawerFocus(e) {
+    trapFocus(e, $("logModal"));
+  }
+
+  function openModal(modal, focusTarget) {
+    if (!modal) return;
+    modalFocus.returnTo = document.activeElement;
+    modalFocus.active = modal;
+    modal.classList.remove("hidden");
+    document.body.classList.add("modal-open");
+    (focusTarget || focusablesIn(modal)[0] || modal).focus();
+  }
+
+  function closeModal(modal) {
+    if (!modal) return;
+    modal.classList.add("hidden");
+    const otherOpen = ["addAppModal", "deleteAppModal"].some((id) => {
+      const m = $(id);
+      return m && m !== modal && !m.classList.contains("hidden");
+    });
+    if (!otherOpen) document.body.classList.remove("modal-open");
+    if (modalFocus.active === modal) {
+      modalFocus.active = null;
+      const back = modalFocus.returnTo;
+      modalFocus.returnTo = null;
+      if (back && back !== document.body && back.isConnected && !back.closest(".hidden")) back.focus();
+      else if (state.drawer.open) $("logClose").focus();
+      else $("addAppBtn").focus();
     }
   }
 
@@ -1422,8 +1655,22 @@
     state.filter = "";
     state.stateFilter = "all";
     state.projectFilter = "";
+    state.myAppsFilter = false;
     $("search").value = "";
     render();
+  }
+
+  function loadViewPrefs() {
+    const sort = readPref("dashboard-sort", { key: "name", dir: "asc" });
+    if (sort && ["name", "state", "image", "ports"].includes(sort.key)) {
+      state.sort = { key: sort.key, dir: sort.dir === "desc" ? "desc" : "asc" };
+    }
+    state.density = readPref("dashboard-density", "comfortable") === "compact" ? "compact" : "comfortable";
+    const cols = readPref("dashboard-cols", { image: true, ports: true });
+    if (cols && typeof cols === "object") {
+      state.showImage = cols.image !== false;
+      state.showPorts = cols.ports !== false;
+    }
   }
 
   function bind() {
@@ -1454,8 +1701,41 @@
       b.addEventListener("click", () => {
         state.stateFilter = b.dataset.state;
         state.projectFilter = "";
+        state.myAppsFilter = false;
         render();
       });
+    });
+    document.querySelectorAll("[data-stat]").forEach((b) => {
+      b.addEventListener("click", () => {
+        if (b.dataset.stat === "apps") state.myAppsFilter = !state.myAppsFilter;
+        else { state.stateFilter = b.dataset.stat; state.myAppsFilter = false; }
+        state.projectFilter = "";
+        closeSidebar();
+        render();
+      });
+    });
+    document.querySelectorAll("[data-sort]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const key = b.dataset.sort;
+        state.sort = { key, dir: state.sort.key === key && state.sort.dir === "asc" ? "desc" : "asc" };
+        writePref("dashboard-sort", state.sort);
+        render();
+      });
+    });
+    $("densityBtn").addEventListener("click", () => {
+      state.density = state.density === "compact" ? "comfortable" : "compact";
+      writePref("dashboard-density", state.density);
+      render();
+    });
+    $("showImageBtn").addEventListener("click", () => {
+      state.showImage = !state.showImage;
+      writePref("dashboard-cols", { image: state.showImage, ports: state.showPorts });
+      render();
+    });
+    $("showPortsBtn").addEventListener("click", () => {
+      state.showPorts = !state.showPorts;
+      writePref("dashboard-cols", { image: state.showImage, ports: state.showPorts });
+      render();
     });
     $("search").addEventListener("input", (e) => { state.filter = e.target.value; render(); });
     $("searchClear").addEventListener("click", () => { state.filter = ""; $("search").value = ""; $("search").focus(); render(); });
@@ -1504,13 +1784,21 @@
     $("deleteAppConfirm")?.addEventListener("click", confirmDeleteApp);
     $("deleteAppFiles")?.addEventListener("change", (e) => {
       $("deleteAppNote").textContent = e.target.checked
-        ? "Both the container and the imported app folder will be permanently deleted."
-        : "App files at " + deleteAppState.appDir + " are kept; only the container is removed.";
+        ? "Container and app files will be deleted."
+        : "Container only; app files are kept.";
     });
     $("runtimeTab")?.addEventListener("click", () => setDrawerTab("runtime"));
     $("runtimeReload")?.addEventListener("click", () => loadRuntimeInfo(state.selectedRow, true));
     $("runtimeSave")?.addEventListener("click", () => saveRuntime());
     $("runtimeReinstallBtn")?.addEventListener("click", () => saveRuntime(true));
+    ["runtimeVersion", "runtimeCommand", "runtimeEnv", "runtimeCustomImage", "runtimeReinstall"].forEach((id) => {
+      $(id)?.addEventListener("input", updateRuntimeDirty);
+      $(id)?.addEventListener("change", () => {
+        updateRuntimeDirty();
+        if (id === "runtimeEnv") setRuntimeError(runtimeEnvError());
+      });
+    });
+    $("runtimeEnv")?.addEventListener("blur", () => setRuntimeError(runtimeEnvError()));
     $("runtimeVersion")?.addEventListener("change", (e) => {
       $("runtimeCustomImageRow").classList.toggle("hidden", e.target.value !== "__custom__");
       if (e.target.value !== "__custom__") $("runtimeCustomImage").value = "";
@@ -1520,6 +1808,7 @@
       renderDrawer();
     });
     $("drawerIdCopy").addEventListener("click", () => copyText(state.selectedId, "Container ID copied"));
+    $("drawerImageCopy").addEventListener("click", () => copyText(state.selectedRow && state.selectedRow.image, "Image copied"));
     $("overviewTab").addEventListener("click", () => setDrawerTab("overview"));
     $("logsTab").addEventListener("click", () => setDrawerTab("logs"));
     $("logStatusPill").addEventListener("click", () => { if (state.drawer.status !== "live") startLogStream(); });
@@ -1541,6 +1830,25 @@
     $("logCopy").addEventListener("click", () => {
       copyText(state.drawer.entries.map((e) => e.text).join("\n"), "Logs copied");
     });
+    $("logClear").addEventListener("click", () => {
+      resetLogBuffer();
+      announce("Logs cleared");
+    });
+    $("logFilter").addEventListener("input", (e) => {
+      state.drawer.filter = e.target.value;
+      applyLogFilter();
+    });
+    $("logJump").addEventListener("click", () => {
+      const sc = $("logScroll");
+      sc.scrollTop = sc.scrollHeight;
+      state.drawer.nearBottom = true;
+      updateLogFooter();
+    });
+    $("logScroll").addEventListener("scroll", () => {
+      const sc = $("logScroll");
+      state.drawer.nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40;
+      updateLogFooter();
+    });
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
@@ -1553,6 +1861,7 @@
         else if (state.filter) { e.preventDefault(); state.filter = ""; $("search").value = ""; render(); }
         return;
       }
+      if (e.key === "Tab" && modalFocus.active) { trapFocus(e, modalFocus.active); return; }
       if (e.key === "Tab" && state.drawer.open && $("deleteAppModal").classList.contains("hidden")) { trapDrawerFocus(e); return; }
       if (isTypingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "/") { e.preventDefault(); $("search").focus(); $("search").select(); }
@@ -1571,6 +1880,7 @@
 
   function init() {
     applyTheme(document.documentElement.classList.contains("theme-light"));
+    loadViewPrefs();
     bind();
     loadContainers().finally(() => {
       syncHash();
